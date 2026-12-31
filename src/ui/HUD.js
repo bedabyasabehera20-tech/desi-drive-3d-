@@ -95,6 +95,9 @@ export class HUD {
         </div>
 
         <nav class="top-actions" aria-label="Vehicle and display controls">
+          <button id="btn-time" class="icon-btn time-btn" type="button" title="Time of Day (L)" aria-label="Toggle Day, Golden Evening, or Night">
+            <span id="time-label">GOLDEN</span>
+          </button>
           <button id="btn-cam" class="icon-btn" type="button" title="Switch Camera (C)" aria-label="Switch camera">
             <span id="cam-label">CHASE</span>
           </button>
@@ -110,6 +113,9 @@ export class HUD {
             <svg id="audio-icon" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
               <path fill="currentColor" d="M3 9v6h4l5 5V4L7 9H3zm13.5 3a4.5 4.5 0 0 0-2.5-4.03v8.05A4.48 4.48 0 0 0 16.5 12zM14 3.23v2.06a7 7 0 0 1 0 13.42v2.06a9 9 0 0 0 0-17.54z"/>
             </svg>
+          </button>
+          <button id="btn-upright" class="icon-btn" type="button" title="Flip Car Upright (U)" aria-label="Flip car upright">
+            <span>FIX</span>
           </button>
           <button id="btn-reset" class="icon-btn" type="button" title="Reset Car to Road (R)" aria-label="Reset vehicle">
             <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
@@ -252,6 +258,8 @@ export class HUD {
       steerWheel: document.getElementById('steer-wheel'),
       steerLabel: document.getElementById('steer-label'),
       camLabel: document.getElementById('cam-label'),
+      timeLabel: document.getElementById('time-label'),
+      uprightBtn: document.getElementById('btn-upright'),
       fpsBadge: document.getElementById('fps-badge'),
       surfaceBadge: document.getElementById('surface-badge'),
       speedNum: document.getElementById('hud-speed'),
@@ -312,6 +320,10 @@ export class HUD {
     wheel.addEventListener('pointercancel', releaseWheel);
 
     // Top bar utility buttons
+    document.getElementById('btn-time').addEventListener('click', () => {
+      if (this.cb.onCycleLighting) this.cb.onCycleLighting();
+    });
+
     document.getElementById('btn-cam').addEventListener('click', () => {
       if (this.cb.onToggleCamera) this.cb.onToggleCamera();
     });
@@ -326,6 +338,10 @@ export class HUD {
         const muted = this.cb.onToggleMute();
         this.syncAudioUI(muted);
       }
+    });
+
+    document.getElementById('btn-upright').addEventListener('click', () => {
+      if (this.cb.onFlipUpright) this.cb.onFlipUpright();
     });
 
     document.getElementById('btn-reset').addEventListener('click', () => {
@@ -363,7 +379,7 @@ export class HUD {
 
     document.getElementById('btn-quality').addEventListener('click', () => {
       this._qualityMode =
-        this._qualityMode === 'auto' ? 'high' : this._qualityMode === 'high' ? 'eco' : 'auto';
+        this._qualityMode === 'auto' ? 'high' : this._qualityMode === 'high' ? 'low' : 'auto';
       this.el.qualityBtn.textContent = this._qualityMode.toUpperCase();
       if (this.cb.onQualityChange) this.cb.onQualityChange(this._qualityMode);
     });
@@ -475,6 +491,10 @@ export class HUD {
     this.el.camLabel.textContent = mode === 'hood' ? 'HOOD' : 'CHASE';
   }
 
+  syncLightingUI(label) {
+    if (this.el.timeLabel) this.el.timeLabel.textContent = label;
+  }
+
   syncAudioUI(muted) {
     this.el.audioBtn.classList.toggle('muted', muted);
   }
@@ -508,9 +528,12 @@ export class HUD {
       this.el.cluster.classList.toggle('redline', lit >= 18);
     }
 
-    // 4. Micro status lamps + surface badge
+    // 4. Micro status lamps + surface badge + flip/stuck button pulse
     this.el.lampDrift.classList.toggle('on', telemetry.isDrifting || telemetry.handbrake);
     this.el.lampBrk.classList.toggle('on', telemetry.isBraking);
+    if (this.el.uprightBtn) {
+      this.el.uprightBtn.classList.toggle('alert', !!(telemetry.isFlipped || telemetry.isStuck));
+    }
     if (telemetry.surface !== this._lastSurface) {
       this._lastSurface = telemetry.surface;
       const label =
@@ -518,7 +541,8 @@ export class HUD {
           ? 'BUMP'
           : (telemetry.surface || 'asphalt').toUpperCase();
       this.el.surfaceBadge.textContent = label;
-      this.el.surfaceBadge.classList.toggle('offroad', !!telemetry.isOffRoad);
+      this.el.surfaceBadge.classList.toggle('offroad', !!telemetry.isOffRoad && telemetry.surface !== 'water');
+      this.el.surfaceBadge.classList.toggle('water', telemetry.surface === 'water');
     }
 
     // 5. Rotating touch steering wheel animation

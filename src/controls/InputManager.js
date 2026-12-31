@@ -103,6 +103,8 @@ export class InputManager {
 
     if (code === 'KeyC' && this.onToggleCamera) this.onToggleCamera();
     if (code === 'KeyR' && this.onResetVehicle) this.onResetVehicle();
+    if (code === 'KeyU' && this.onFlipUpright) this.onFlipUpright();
+    if (code === 'KeyL' && this.onCycleLighting) this.onCycleLighting();
     if (code === 'KeyV' && this.onToggleSteeringMode) this.onToggleSteeringMode();
     if (code === 'KeyM' && this.onToggleMute) this.onToggleMute();
   }

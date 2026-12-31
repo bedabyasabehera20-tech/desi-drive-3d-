@@ -1,52 +1,52 @@
 /**
- * Centralized tunable physics parameters for Desi Drive 3D (Phase 2 Open World).
+ * Centralized tunable physics parameters for Desi Drive 3D (Phase 3 Realism).
+ *
+ * Anti-flip & Off-road stability engineering:
+ *  - Physics chassis collision Box is offset UP (+0.18m) above the body's origin (CoM),
+ *    giving ~0.50m smooth underbody belly clearance over grass hills & riverbanks
+ *    while lowering the Center of Mass for planted, flip-resistant rally stability!
  */
 export const DEFAULT_PHYSICS_CONFIG = {
   gravity: -9.81,
   fixedTimeStep: 1 / 60,
   maxSubSteps: 3,
 
-  // Chassis geometry & mass (tuned for realistic dive, squat, roll & bounce)
   chassis: {
-    mass: 1280,
+    mass: 1320,
     width: 1.84,
-    height: 0.56,
-    length: 4.28,
-    visualYOffset: -0.02,
+    height: 0.44,          // Slimmer hull box raised off the ground -> zero snagging!
+    length: 4.24,
+    shapeOffsetY: 0.18,    // Raises collision belly, LOWERS physical Center of Mass!
+    visualYOffset: 0.08,   // Aligns sleek car body flush over tires & wheel wells
     linearDamping: 0.025,
-    angularDamping: 0.24,
+    angularDamping: 0.28,
   },
 
-  // 4-wheel RaycastVehicle layout (car faces +Z, +X is left, -X is right)
   wheels: {
     radius: 0.34,
     width: 0.24,
     frontZ: 1.38,
     rearZ: -1.34,
-    trackHalfWidth: 0.84,
-    connectionY: -0.06,
-    // Slightly supple suspension so pitch/squat/roll and speed-breaker bounce feel alive
-    suspensionStiffness: 35,
-    suspensionRestLength: 0.37,
-    dampingCompression: 2.5,
-    dampingRelaxation: 3.4,
-    maxSuspensionTravel: 0.32,
-    maxSuspensionForce: 95000,
-    rollInfluence: 0.19,
-    // Progressive lateral grip (smooth controllable slide on DRIFT, never a 180° snap!)
+    trackHalfWidth: 0.85,
+    connectionY: 0.04,     // Matched to raised shape offset for natural stance
+    suspensionStiffness: 36,
+    suspensionRestLength: 0.39,
+    dampingCompression: 2.8,
+    dampingRelaxation: 3.8,
+    maxSuspensionTravel: 0.34,
+    maxSuspensionForce: 105000,
+    rollInfluence: 0.14,   // Lowered roll torque dramatically resists high-speed flips
     frontFrictionSlip: 3.25,
-    rearFrictionSlip: 3.10,
-    driftRearFrictionSlip: 1.92,
+    rearFrictionSlip: 3.12,
+    driftRearFrictionSlip: 1.98,
     customSlidingRotationalSpeed: -30,
   },
 
-  // Anti-roll bars balance realistic body lean against roll-over safety
   antiRoll: {
-    frontStiffness: 5100,
-    rearStiffness: 4100,
+    frontStiffness: 5800,
+    rearStiffness: 4600,
   },
 
-  // Speed-sensitive steering (smooth exponential attenuation)
   steering: {
     maxAngleLowSpeed: 0.50,
     maxAngleHighSpeed: 0.15,
@@ -56,37 +56,43 @@ export const DEFAULT_PHYSICS_CONFIG = {
     wheelModeRate: 14.0,
   },
 
-  // Drivetrain, progressive braking, and controllable handbrake drift
   drivetrain: {
     driveType: 'RWD_BIASED',
-    frontTorqueSplit: 0.36,
-    rearTorqueSplit: 0.64,
-    peakEngineForce: 6800,
-    reverseEngineForce: 3300,
-    maxBrakeForce: 54,         // Progressive ABS-balanced braking (never dead-stops instantaneously!)
-    brakeRampRate: 4.4,        // Brake builds smoothly over ~0.22s
-    handbrakeForce: 58,        // Allows rear wheels to rotate slightly for silky power-slides
-    driftBlendInRate: 3.6,     // Smooth drift entry (~0.28s)
-    driftBlendOutRate: 2.9,    // Smooth recovery out of drift (~0.34s)
-    driftYawDamping: 0.88,     // Gentle counter-damping prevents snap 180° spin-outs
+    frontTorqueSplit: 0.38,
+    rearTorqueSplit: 0.62,
+    peakEngineForce: 7200,
+    reverseEngineForce: 3400,
+    maxBrakeForce: 56,
+    brakeRampRate: 4.4,
+    handbrakeForce: 58,
+    driftBlendInRate: 3.5,
+    driftBlendOutRate: 2.9,
+    driftYawDamping: 0.88,
     topSpeedKmh: 185,
     reverseMaxKmh: 40,
-    aeroDragCoeff: 0.41,
-    rollingResistance: 140,
-    downforceCoeff: 2.2,
-    engineBrakeForce: 200,
+    aeroDragCoeff: 0.40,
+    rollingResistance: 135,
+    downforceCoeff: 2.4,
+    engineBrakeForce: 195,
   },
 
   // Surface-dependent grip & rolling drag modifiers
   surfaces: {
-    asphalt: { grip: 1.0, drag: 140, bump: 0.0 },
-    plaza: { grip: 0.98, drag: 145, bump: 0.0 },
-    speed_breaker: { grip: 0.94, drag: 165, bump: 0.0 },
-    dirt: { grip: 0.76, drag: 280, bump: 1.0 },
-    grass: { grip: 0.62, drag: 420, bump: 1.5 },
+    asphalt: { grip: 1.0, drag: 135, bump: 0.0 },
+    plaza: { grip: 0.98, drag: 140, bump: 0.0 },
+    bridge: { grip: 0.96, drag: 142, bump: 0.0 },
+    speed_breaker: { grip: 0.94, drag: 160, bump: 0.0 },
+    dirt: { grip: 0.78, drag: 250, bump: 0.75 },
+    grass: { grip: 0.66, drag: 360, bump: 1.05 },
+    water: { grip: 0.72, drag: 280, bump: 0.45 },
   },
 
-  // Automatic 5-speed gearbox + Reverse
+  // Shallow water hydrodynamic tuning
+  water: {
+    dragFactor: 950,       // Hydrodynamic quadratic drag per (depth * v^2)
+    buoyancyForce: 14500,  // Gentle upward lift & wave bobbing per meter depth
+  },
+
   gearbox: {
     idleRpm: 850,
     redlineRpm: 6800,
@@ -103,7 +109,7 @@ export const DEFAULT_PHYSICS_CONFIG = {
 export const TUNING_LIMITS = {
   suspensionStiffness: { min: 20, max: 75, step: 1, label: 'Suspension Stiffness' },
   dampingCompression: { min: 1.5, max: 6.5, step: 0.1, label: 'Damping' },
-  suspensionRestLength: { min: 0.24, max: 0.50, step: 0.01, label: 'Ride Height' },
+  suspensionRestLength: { min: 0.28, max: 0.52, step: 0.01, label: 'Ride Height' },
   maxAngleLowSpeed: { min: 0.32, max: 0.65, step: 0.01, label: 'Steering Angle' },
   gripMultiplier: { min: 0.60, max: 1.35, step: 0.05, label: 'Tire Grip' },
 };

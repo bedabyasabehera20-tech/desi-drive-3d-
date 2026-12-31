@@ -3,9 +3,11 @@ import { WORLD_CONFIG, SURFACE_TYPES } from './worldConfig.js';
 import { TerrainNoise } from './TerrainNoise.js';
 
 /**
- * Single source of truth for the entire 1.6 km x 1.6 km open-world terrain,
- * road corridor flattening (strict 25m clearance buffer -> zero mountain clipping!),
- * surface type detection (asphalt / plaza / dirt / grass), and scenery clearance checks.
+ * Unified 1.6 km x 1.6 km open-world spatial database:
+ *  - Multi-octave heightfield + scenic carved Lake/River basin with shallow drive-in beach
+ *  - Strict 25m road-corridor flattening buffer -> zero mountain clipping
+ *  - Driveable Bridge height & surface checks
+ *  - Live getWaterDepthAt(x, z) for GLSL shoreline foam & vehicle hydrodynamic drag/splashes
  */
 export class OpenWorldData {
   constructor(roadSpline, config = WORLD_CONFIG) {
@@ -13,7 +15,6 @@ export class OpenWorldData {
     this.config = config;
     this.noise = new TerrainNoise(442026);
 
-    // Precompute smooth curves & fast spatial lookup tables for all 3 branching dirt trails
     this.trails = config.dirtTrails.map((t) => {
       const pts = t.points.map(([x, y, z]) => new THREE.Vector3(x, y, z));
       const curve = new THREE.CatmullRomCurve3(pts, false, 'catmullrom', 0.5);
@@ -27,20 +28,16 @@ export class OpenWorldData {
         const right = new THREE.Vector3()
           .crossVectors(tangent, new THREE.Vector3(0, 1, 0))
           .normalize();
-        const left = right.clone().negate();
-        const up = new THREE.Vector3().crossVectors(right, tangent).normalize();
-        samples.push({ u, pos, tangent, right, left, up });
+        samples.push({ u, pos, tangent, right, left: right.clone().negate() });
       }
       return { name: t.name, width: t.width, curve, length, samples };
     });
 
-    // Quick bounding box of plaza for fast queries
     this.plaza = config.petrolPlaza;
+    this.water = config.water;
+    this.bridge = config.bridge;
   }
 
-  /**
-   * Distance from (x, z) to the Petrol Pump / Rest Plaza flat apron rectangle (0 inside).
-   */
   getPlazaDistance(x, z) {
     const p = this.plaza;
     const dx = Math.max(0, Math.abs(x - p.centerX) - p.halfWidth);
@@ -49,8 +46,38 @@ export class OpenWorldData {
   }
 
   /**
-   * Nearest point on any of the 3 dirt trails.
+   * Normalized distance to the scenic organic Lake & River channel (< 1.0 = inside basin).
    */
+  getLakeFactor(x, z) {
+    const w = this.water;
+    // Slight sinusoidal river bend so shoreline feels completely natural & scenic
+    const bend = Math.sin((z - w.lakeCenterZ) * 0.016) * 20;
+    const nx = (x - (w.lakeCenterX + bend)) / w.lakeRadiusX;
+    const nz = (z - w.lakeCenterZ) / w.lakeRadiusZ;
+    return Math.hypot(nx, nz);
+  }
+
+  /**
+   * Distance to the arched driveable Bridge footprint (0 = on bridge deck).
+   */
+  isOnBridge(x, z) {
+    const b = this.bridge;
+    return (
+      x >= b.startX - 4 &&
+      x <= b.endX + 4 &&
+      Math.abs(z - b.zCenter) <= b.width * 0.55
+    );
+  }
+
+  /**
+   * Exact arched bridge deck elevation at world X (matches visual & static Box ramp slabs).
+   */
+  getBridgeDeckHeight(x) {
+    const b = this.bridge;
+    const t = THREE.MathUtils.clamp((x - b.startX) / (b.endX - b.startX), 0, 1);
+    return Math.sin(t * Math.PI) * b.deckHeight + 0.1;
+  }
+
   findNearestTrail(x, z) {
     let bestDistSq = Infinity;
     let bestY = 0;
@@ -72,29 +99,22 @@ export class OpenWorldData {
     return { distance: Math.sqrt(bestDistSq), y: bestY, halfWidth: bestHalfW };
   }
 
-  /**
-   * Unflattened natural valley & outer mountain range heightfield (multi-octave fBM + ridged peaks).
-   */
   getNaturalHeight(x, z) {
     const t = this.config.terrain;
     const dx = x - t.centerX;
     const dz = z - t.centerZ;
     const radial = Math.hypot(dx, dz);
 
-    // Gentle rolling open-world meadows inside the valley basin
     const meadow =
-      this.noise.fbm(x * 0.0042, z * 0.0042, 4) * 7.5 +
-      this.noise.fbm(x * 0.011 + 19.3, z * 0.011 - 7.1, 3) * 2.2;
+      this.noise.fbm(x * 0.0040, z * 0.0040, 4) * 6.5 +
+      this.noise.fbm(x * 0.0095 + 19.3, z * 0.0095 - 7.1, 3) * 1.6;
 
-    // Scenic low foothill swells scattered between valley and mountain wall
-    const foothillMask = THREE.MathUtils.smoothstep(radial, 240, 440);
+    const foothillMask = THREE.MathUtils.smoothstep(radial, 260, 450);
     const foothills =
-      (0.45 + 0.55 * this.noise.fbm(x * 0.003 + 4.2, z * 0.003 + 11.7, 3)) *
+      (0.45 + 0.55 * this.noise.fbm(x * 0.0028 + 4.2, z * 0.0028 + 11.7, 3)) *
       foothillMask *
-      22.0;
+      20.0;
 
-    // Dramatic continuous mountain ring rising beyond mountainStartRadius
-    // Use angular modulation so peaks form natural ridges & passes, never a uniform donut!
     const angle = Math.atan2(dz, dx);
     const passMod =
       0.72 +
@@ -106,53 +126,51 @@ export class OpenWorldData {
       t.worldSize * 0.49
     );
     const ridged = this.noise.ridged(x * 0.0028 + 3.1, z * 0.0028 - 8.4, 4);
-    const detail = this.noise.fbm(x * 0.015, z * 0.015, 2) * 3.2;
+    const detail = this.noise.fbm(x * 0.013, z * 0.013, 2) * 2.5;
 
     const mountains =
       Math.pow(mtnRamp, 1.35) * (0.28 + ridged * 0.92) * t.mountainMaxHeight * passMod +
       mtnRamp * detail;
 
-    return meadow * 0.65 + foothills + mountains;
+    return meadow * 0.62 + foothills + mountains;
   }
 
   /**
-   * Authoritative continuous terrain height at (x, z) used by BOTH the Three.js mesh
-   * and the cannon-es CANNON.Heightfield collider.
-   *
-   * Guarantees a strict 25m road-corridor clearance flattening buffer around:
-   *  - the main paved NH-44 highway loop
-   *  - all 3 branching dirt / village roads
-   *  - the Petrol Pump / Rest Plaza apron
-   * -> ZERO mountain or hill clipping onto any road!
+   * Authoritative continuous heightfield elevation at (x, z) including:
+   *  - carved gentle shallow lake basin (wadeable depth <= 1.25m!)
+   *  - strict 25m road/trail/plaza flattening buffer
    */
   getTerrainHeight(x, z) {
     const buffer = this.config.terrain.roadClearanceBuffer;
-    const naturalY = this.getNaturalHeight(x, z);
+    let y = this.getNaturalHeight(x, z);
 
-    let y = naturalY;
+    // 1. Gently carve the scenic central Lake & River basin
+    const lakeF = this.getLakeFactor(x, z);
+    if (lakeF < 1.35) {
+      const bankT = THREE.MathUtils.smoothstep(lakeF, 0.48, 1.26);
+      const bedY = this.water.bedDepth + this.noise.fbm(x * 0.025, z * 0.025, 2) * 0.22;
+      y = THREE.MathUtils.lerp(bedY, y, bankT);
+    }
 
-    // 1. Paved NH-44 Highway Loop corridor flattening
+    // 2. Paved NH-44 highway loop flattening (minimal 0.04m drop -> zero snag ledge!)
     const roadNear = this.spline.findNearest(x, z);
     const roadHalfW = this.config.roadWidth * 0.5;
-    const roadFlatEdge = roadHalfW + 3.5;
+    const roadFlatEdge = roadHalfW + 4.2;
     const roadClearEnd = roadHalfW + buffer;
-
     if (roadNear.distance < roadClearEnd) {
-      // Slightly recess heightfield directly beneath the paved asphalt Box slabs so they sit flush on top
       const targetRoadY =
         roadNear.distance < roadHalfW + 0.6
-          ? roadNear.sample.position.y - 0.14
-          : roadNear.sample.position.y - 0.04;
+          ? roadNear.sample.position.y - 0.09
+          : roadNear.sample.position.y - 0.02;
       const t = THREE.MathUtils.smoothstep(roadNear.distance, roadFlatEdge, roadClearEnd);
       y = THREE.MathUtils.lerp(targetRoadY, y, t);
     }
 
-    // 2. Branching Dirt / Village Roads corridor flattening
+    // 3. Branching dirt trails (outside the carved lake bridge span!)
     const trailNear = this.findNearestTrail(x, z);
     const trailFlatEdge = trailNear.halfWidth + 4.5;
     const trailClearEnd = trailNear.halfWidth + buffer;
-
-    if (trailNear.distance < trailClearEnd) {
+    if (trailNear.distance < trailClearEnd && lakeF > 0.96) {
       const targetTrailY = trailNear.y - 0.02;
       const t = THREE.MathUtils.smoothstep(trailNear.distance, trailFlatEdge, trailClearEnd);
       if (trailNear.distance <= trailFlatEdge && roadNear.distance >= roadFlatEdge) {
@@ -162,14 +180,14 @@ export class OpenWorldData {
       }
     }
 
-    // 3. Petrol Pump / Rest Plaza flat concrete apron
+    // 4. Petrol Pump / Rest Plaza flat apron
     const plazaDist = this.getPlazaDistance(x, z);
     if (plazaDist < buffer) {
-      const t = THREE.MathUtils.smoothstep(plazaDist, 4.0, buffer);
       const plazaY = this.plaza.elevation - 0.03;
-      if (plazaDist <= 4.0) {
+      if (plazaDist <= 4.5) {
         y = plazaY;
       } else {
+        const t = THREE.MathUtils.smoothstep(plazaDist, 4.5, buffer);
         y = THREE.MathUtils.lerp(plazaY, y, t);
       }
     }
@@ -178,10 +196,24 @@ export class OpenWorldData {
   }
 
   /**
-   * Returns the physical surface type under world (x, z) for grip, rolling drag, dust & audio!
+   * Returns water depth in meters at (x, z), 0 when dry land or elevated on the driveable Bridge.
    */
-  getSurfaceAt(x, z) {
-    // Check speed breakers first
+  getWaterDepthAt(x, z, carY = null) {
+    if (this.isOnBridge(x, z) && (carY === null || carY > this.water.waterLevel + 0.7)) {
+      return 0;
+    }
+    const bedY = this.getTerrainHeight(x, z);
+    return Math.max(0, this.water.waterLevel - bedY);
+  }
+
+  /**
+   * Returns physical surface type for tire grip, drag, dust/splash particles, HUD & audio.
+   */
+  getSurfaceAt(x, z, carY = null) {
+    if (this.isOnBridge(x, z) && (carY === null || carY > this.water.waterLevel + 0.8)) {
+      return SURFACE_TYPES.BRIDGE;
+    }
+
     const roadNear = this.spline.findNearest(x, z);
     const roadHalfW = this.config.roadWidth * 0.5;
     if (roadNear.distance <= roadHalfW) {
@@ -191,12 +223,15 @@ export class OpenWorldData {
       return SURFACE_TYPES.ASPHALT;
     }
 
-    // Check Petrol Pump concrete apron
     if (this.getPlazaDistance(x, z) <= 1.2) {
       return SURFACE_TYPES.PLAZA;
     }
 
-    // Check 3 branching dirt roads
+    // Check shallow water shoreline
+    if (this.getWaterDepthAt(x, z, carY) > 0.08) {
+      return SURFACE_TYPES.WATER;
+    }
+
     const trailNear = this.findNearestTrail(x, z);
     if (trailNear.distance <= trailNear.halfWidth + 0.8) {
       return SURFACE_TYPES.DIRT;
@@ -206,28 +241,24 @@ export class OpenWorldData {
   }
 
   /**
-   * Minimum horizontal clearance distance to ANY road, dirt trail, or Petrol Pump plaza.
-   * Used to guarantee trees, rocks, and huts NEVER spawn inside driving corridors.
+   * Minimum horizontal clearance distance to ANY road, trail, plaza, bridge, or lake water!
    */
   getClearanceFromCorridors(x, z) {
     const roadDist = this.spline.findNearest(x, z).distance - this.config.roadWidth * 0.5;
     const trailNear = this.findNearestTrail(x, z);
     const trailDist = trailNear.distance - trailNear.halfWidth;
     const plazaDist = this.getPlazaDistance(x, z);
-    return Math.min(roadDist, trailDist, plazaDist);
+    const lakeFactor = this.getLakeFactor(x, z);
+    const lakeDist = (lakeFactor - 1.04) * this.water.lakeRadiusX;
+    const bridgeDist = this.isOnBridge(x, z) ? -2 : 99;
+    return Math.min(roadDist, trailDist, plazaDist, lakeDist, bridgeDist);
   }
 
-  /**
-   * Returns exact ground surface height at (x, z) including road slab & dirt height.
-   */
   getDrivableHeight(x, z) {
+    if (this.isOnBridge(x, z)) return this.getBridgeDeckHeight(x);
     const roadNear = this.spline.findNearest(x, z);
-    if (roadNear.distance <= this.config.roadWidth * 0.5 + 0.5) {
-      return roadNear.sample.position.y;
-    }
-    if (this.getPlazaDistance(x, z) <= 1.0) {
-      return this.plaza.elevation;
-    }
-    return this.getTerrainHeight(x, z);
+    if (roadNear.distance <= this.config.roadWidth * 0.5 + 0.5) return roadNear.sample.position.y;
+    if (this.getPlazaDistance(x, z) <= 1.0) return this.plaza.elevation;
+    return Math.max(this.getTerrainHeight(x, z), this.water.waterLevel - 0.15);
   }
 }

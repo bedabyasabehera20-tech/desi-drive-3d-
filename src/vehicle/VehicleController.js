@@ -2,10 +2,6 @@ import { VehiclePhysics } from './VehiclePhysics.js';
 import { VehicleMesh } from './VehicleMesh.js';
 import { DEFAULT_PHYSICS_CONFIG } from '../physics/physicsConfig.js';
 
-/**
- * Facade joining VehiclePhysics, VehicleMesh, open-world surface queries,
- * spawn/reset helpers, and clean hooks for Camera, Audio, HUD & Phase 3 Fuel/Weather.
- */
 export class VehicleController {
   constructor(physicsWorld, scene, roadSpline, openWorldData, worldConfig, config = DEFAULT_PHYSICS_CONFIG) {
     this.physics = new VehiclePhysics(physicsWorld, config, openWorldData);
@@ -13,7 +9,6 @@ export class VehicleController {
     this.roadSpline = roadSpline;
     this.openWorld = openWorldData;
     this.worldConfig = worldConfig;
-
     this.spawnAtStart();
   }
 
@@ -24,7 +19,7 @@ export class VehicleController {
     frame.position.y += spawn.elevationClearance;
     this.physics.setTransform(frame.position, frame.quaternion);
     this.mesh.clearSkidMarks();
-    this.mesh.sync(this.physics, 0, false);
+    this.mesh.sync(this.physics, 0, null);
   }
 
   resetToNearestRoad() {
@@ -34,7 +29,12 @@ export class VehicleController {
     frame.position.addScaledVector(frame.right, -this.worldConfig.spawn.laneOffset);
     frame.position.y += this.worldConfig.spawn.elevationClearance;
     this.physics.setTransform(frame.position, frame.quaternion);
-    this.mesh.sync(this.physics, 0, false);
+    this.mesh.sync(this.physics, 0, null);
+  }
+
+  flipUpright() {
+    this.physics.flipUpright();
+    this.mesh.sync(this.physics, 0, null);
   }
 
   stepPhysics(fixedDt, inputState, weatherState) {
@@ -42,9 +42,8 @@ export class VehicleController {
     this.physics.update(fixedDt, inputState, gripMul);
   }
 
-  syncVisuals(frameDt, weatherState) {
-    const lightsOn = weatherState ? weatherState.headlightsOn : false;
-    this.mesh.sync(this.physics, frameDt, lightsOn);
+  syncVisuals(frameDt, lightingPreset) {
+    this.mesh.sync(this.physics, frameDt, lightingPreset);
   }
 
   applyTuning(partial) {

@@ -3,8 +3,11 @@ import { DEFAULT_PHYSICS_CONFIG } from '../physics/physicsConfig.js';
 import { PhysicsWorld } from '../physics/PhysicsWorld.js';
 import { RoadSpline } from '../world/RoadSpline.js';
 import { OpenWorldData } from '../world/OpenWorldData.js';
+import { WindSystem } from '../world/WindSystem.js';
 import { WorldBuilder } from '../world/WorldBuilder.js';
 import { VehicleController } from '../vehicle/VehicleController.js';
+import { ParticleSystem } from '../fx/ParticleSystem.js';
+import { PostFX } from '../fx/PostFX.js';
 import { InputManager } from '../controls/InputManager.js';
 import { CameraController } from '../controls/CameraController.js';
 import { EngineAudio } from '../ui/EngineAudio.js';
@@ -12,9 +15,12 @@ import { HUD } from '../ui/HUD.js';
 import { SystemRegistry } from '../systems/SystemHooks.js';
 import { WORLD_CONFIG } from '../world/worldConfig.js';
 
+const LIGHTING_ORDER = ['evening', 'day', 'night'];
+
 /**
- * Core game orchestrator connecting renderer, physics, open-world heightmap data,
- * vehicle, touch/keyboard input, 360° orbit camera, smooth audio, HUD, and system hooks.
+ * Core Phase 3 orchestrator unifying physics, continuous open world, lake shader,
+ * NPCs, wind shaders, driver interior, particle pools, UnrealBloomPass + Color Grading,
+ * Day / Golden Evening / Night lighting toggle, and AUTO / HIGH / LOW graphics control.
  */
 export class GameEngine {
   constructor(canvas) {
@@ -31,24 +37,23 @@ export class GameEngine {
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.06;
+    this.renderer.toneMappingExposure = 1.04;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-    this._applyQuality('auto');
 
     this.scene = new THREE.Scene();
     this.camera = new THREE.PerspectiveCamera(
       62,
       window.innerWidth / Math.max(1, window.innerHeight),
       0.2,
-      1250
+      1300
     );
 
-    // Modular Open-World Systems
     this.systems = new SystemRegistry();
     this.physicsWorld = new PhysicsWorld(DEFAULT_PHYSICS_CONFIG);
     this.roadSpline = new RoadSpline(WORLD_CONFIG.controlPoints);
     this.openWorld = new OpenWorldData(this.roadSpline, WORLD_CONFIG);
+    this.wind = new WindSystem();
 
     this.world = new WorldBuilder(
       this.scene,
@@ -56,6 +61,7 @@ export class GameEngine {
       this.physicsWorld,
       this.roadSpline,
       this.openWorld,
+      this.wind,
       this.isMobile
     );
     this.world.build();
@@ -69,6 +75,16 @@ export class GameEngine {
       DEFAULT_PHYSICS_CONFIG
     );
 
+    this.particles = new ParticleSystem(this.scene, this.wind, this.isMobile);
+    this.postFX = new PostFX(this.renderer, this.scene, this.camera, this.isMobile);
+
+    this.lightingIdx = 0; // default: Golden Late-Afternoon / Evening!
+    this.activePreset = WORLD_CONFIG.lightingModes.evening;
+    this.postFX.applyLightingPreset(this.activePreset);
+    this.particles.applyLightingPreset(this.activePreset);
+
+    this._applyQuality('auto');
+
     this.input = new InputManager();
     this.camCtrl = new CameraController(this.camera, this.openWorld);
     this.camCtrl.attachCanvas(this.canvas);
@@ -79,14 +95,19 @@ export class GameEngine {
       onToggleCamera: () => this._toggleCamera(),
       onToggleMute: () => this.audio.toggleMute(),
       onReset: () => this._resetVehicle(),
+      onFlipUpright: () => this._flipUpright(),
+      onCycleLighting: () => this._cycleLighting(),
       onTuningChange: (partial) => this.vehicle.applyTuning(partial),
       onResetTuning: () => this._resetTuning(),
       onQualityChange: (mode) => this._applyQuality(mode),
     });
     this.hud.syncTuningUI(this.vehicle.physics.tuning);
+    this.hud.syncLightingUI(this.activePreset.label);
 
     this.input.onToggleCamera = () => this._toggleCamera();
     this.input.onResetVehicle = () => this._resetVehicle();
+    this.input.onFlipUpright = () => this._flipUpright();
+    this.input.onCycleLighting = () => this._cycleLighting();
     this.input.onToggleSteeringMode = () => {
       this.input.toggleSteeringMode();
       this.hud.syncSteeringModeUI();
@@ -114,12 +135,13 @@ export class GameEngine {
         y: +this.vehicle.getPosition().y.toFixed(2),
         z: +this.vehicle.getPosition().z.toFixed(2),
       }),
+      getLightingMode: () => this.activePreset.label,
       getCameraMode: () => this.camCtrl.mode,
       getOrbitState: () => this.camCtrl.getOrbitState(),
       getSteeringMode: () => this.input.steeringMode,
       getDrawCalls: () => this.renderer.info.render.calls,
       getTriangles: () => this.renderer.info.render.triangles,
-      getRoadLength: () => Math.round(this.roadSpline.totalLength),
+      getNPCCount: () => (this.world.npcSystem ? this.world.npcSystem.npcs.length : 0),
     };
 
     this.drivingStarted = false;
@@ -131,7 +153,7 @@ export class GameEngine {
     window.addEventListener('resize', this._onResize);
     this._onResize();
 
-    this.world.update(this.vehicle.getPosition());
+    this.world.update(0, this.vehicle.getPosition());
     this.camCtrl.snap(this.vehicle);
   }
 
@@ -157,7 +179,22 @@ export class GameEngine {
 
   _resetVehicle() {
     this.vehicle.resetToNearestRoad();
+    this.particles.clear();
     this.camCtrl.snap(this.vehicle);
+  }
+
+  _flipUpright() {
+    this.vehicle.flipUpright();
+    this.camCtrl.snap(this.vehicle);
+  }
+
+  _cycleLighting() {
+    this.lightingIdx = (this.lightingIdx + 1) % LIGHTING_ORDER.length;
+    const mode = LIGHTING_ORDER[this.lightingIdx];
+    this.activePreset = this.world.applyLightingMode(mode);
+    this.postFX.applyLightingPreset(this.activePreset);
+    this.particles.applyLightingPreset(this.activePreset);
+    this.hud.syncLightingUI(this.activePreset.label);
   }
 
   _resetTuning() {
@@ -177,18 +214,26 @@ export class GameEngine {
   _applyQuality(mode) {
     const dpr = window.devicePixelRatio || 1;
     let targetDpr;
-    if (mode === 'eco') {
+    if (mode === 'eco' || mode === 'low') {
       targetDpr = 1.0;
       this.renderer.shadowMap.enabled = false;
+      this.postFX.setEnabled(false);
+      this.world.setGlowLightsEnabled(false);
     } else if (mode === 'high') {
-      targetDpr = Math.min(dpr, 2.0);
+      targetDpr = Math.min(dpr, 1.75);
       this.renderer.shadowMap.enabled = true;
+      this.postFX.setEnabled(true);
+      this.world.setGlowLightsEnabled(true);
     } else {
-      targetDpr = Math.min(dpr, this.isMobile ? 1.45 : 1.75);
+      // AUTO: bloom + soft shadows + warm local lights enabled, DPR gently capped for mobile 60 FPS
+      targetDpr = Math.min(dpr, this.isMobile ? 1.35 : 1.7);
       this.renderer.shadowMap.enabled = true;
+      this.postFX.setEnabled(true);
+      this.world.setGlowLightsEnabled(true);
     }
     this.renderer.setPixelRatio(targetDpr);
     this.renderer.setSize(window.innerWidth, window.innerHeight, false);
+    this.postFX.resize(window.innerWidth, window.innerHeight);
   }
 
   _onResize() {
@@ -197,6 +242,7 @@ export class GameEngine {
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h, false);
+    this.postFX.resize(w, h);
   }
 
   _loop(now) {
@@ -214,12 +260,13 @@ export class GameEngine {
     });
 
     this.systems.update(dt, this.systemContext);
-    this.vehicle.syncVisuals(dt, this.systems.state.weather);
-    this.world.update(this.vehicle.getPosition());
+    this.vehicle.syncVisuals(dt, this.activePreset);
+    this.world.update(dt, this.vehicle.getPosition());
     this.camCtrl.update(dt, this.vehicle);
+    this.particles.update(dt, this.camera, this.vehicle);
     this.audio.update(this.vehicle.getTelemetry());
     this.hud.update(this.vehicle.getTelemetry(), rawDt, now);
-    this.renderer.render(this.scene, this.camera);
+    this.postFX.render();
   }
 
   dispose() {

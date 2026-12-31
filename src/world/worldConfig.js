@@ -1,41 +1,37 @@
 /**
- * Single-source-of-truth configuration for the Desi Drive 3D open-world valley.
- * Powers visual terrain, CANNON.Heightfield, paved NH-44 loop, dirt village trails,
- * Petrol Pump / Rest Plaza, cliff guardrails, and future Phase 3 Traffic/Fuel hooks.
+ * Single-source-of-truth configuration for Desi Drive 3D (Phase 3 Lifelike Open World).
+ * Features: NH-44 loop, Desi Fuel Plaza & Dhaba, Village Bazaar, scenic Lake/River with
+ * shallow drive-in shoreline + arched driveable Bridge, 3 dirt trails, and cliff guardrails.
  */
 export const WORLD_CONFIG = {
-  // Continuous open-world heightmap dimensions (1.6 km x 1.6 km valley ringed by mountains)
   terrain: {
     centerX: 175,
     centerZ: 50,
     worldSize: 1600,
-    gridRes: 128,             // 128x128 quads => elementSize = 12.5m (fast mobile Heightfield + rich peaks!)
-    roadClearanceBuffer: 25,  // Guaranteed minimum flat/gentle clearance buffer from every road corridor
-    valleyHalfRadius: 340,    // Inside this basin, rolling meadows & gentle hills invite free off-roading
-    mountainStartRadius: 430, // Natural rocky ridges rise beyond this distance around the valley
+    gridRes: 128,
+    roadClearanceBuffer: 25,
+    valleyHalfRadius: 340,
+    mountainStartRadius: 430,
     mountainMaxHeight: 155,
   },
 
-  // Main paved NH-44 loop cross-section (meters)
-  roadWidth: 14.0,            // 2 x 4.5m lanes + 2 x 2.5m shoulders
+  roadWidth: 14.0,
   laneOffset: 2.25,
   shoulderWidth: 2.4,
   barrierOffset: 7.55,
   barrierHeight: 0.78,
 
-  // Spline sampling resolution
   roadSegments: 320,
   physicsSlabCount: 220,
   physicsSlabDepth: 1.6,
   physicsSlabOverlap: 0.35,
 
-  // Guardrails ONLY on 2 scenic outer cliff/embankment curves — >85% of the highway is wide open!
+  // Guardrails ONLY on 2 scenic outer embankment curves — >85% wide open!
   cliffGuardrails: [
     { uStart: 0.215, uEnd: 0.275, side: -1, label: 'North Crest Outer Embankment' },
     { uStart: 0.745, uEnd: 0.805, side: -1, label: 'South Ridge Outer Embankment' },
   ],
 
-  // 2 smooth cosine-profile speed breakers on main & back straights
   speedBreakers: [
     {
       name: 'Breaker 1 — Main Straight',
@@ -55,26 +51,49 @@ export const WORLD_CONFIG = {
     },
   ],
 
-  // Closed paved NH-44 loop control points (X, Y elevation, Z)
   controlPoints: [
-    [0, 0.0, 0],          // Start / Finish gantry straight (heading +Z)
-    [0, 0.0, 105],        // Flat straight past Petrol Pump & approaching Breaker 1
-    [0, 0.3, 220],        // Gentle rise entering north sweeping turn
+    [0, 0.0, 0],
+    [0, 0.0, 105],
+    [0, 0.3, 220],
     [35, 2.8, 325],
-    [130, 6.2, 375],      // North crest overlooking the valley & hills
+    [130, 6.2, 375],
     [245, 7.2, 360],
-    [335, 4.6, 285],      // Smooth downhill sweep to east straight
+    [335, 4.6, 285],
     [360, 1.4, 175],
-    [350, 0.2, 65],       // Back straight (flat for Speed Breaker 2)
+    [350, 0.2, 65],
     [345, 0.2, -55],
-    [315, 2.4, -170],     // Gentle south climb
+    [315, 2.4, -170],
     [235, 5.2, -255],
-    [125, 4.2, -275],     // Wide south sweeping curve
+    [125, 4.2, -275],
     [32, 1.2, -210],
-    [0, 0.0, -105],       // Merging straight back into Start / Finish
+    [0, 0.0, -105],
   ],
 
-  // 3 branching dirt / village trails departing seamlessly from open highway exits
+  // Scenic Lake & Winding River right inside the sunlit valley (visible straight from highway!)
+  water: {
+    waterLevel: -0.35,      // Y surface elevation
+    bedDepth: -1.60,        // Gentle wadeable max depth (~1.25m deep max!)
+    lakeCenterX: 168,
+    lakeCenterZ: 68,
+    lakeRadiusX: 78,
+    lakeRadiusZ: 122,
+    // Shallow beach access channel extending toward west highway so players splash straight in!
+    beachRampCenterX: 98,
+    beachRampCenterZ: 22,
+  },
+
+  // Driveable Arched Concrete/Stone Bridge spanning straight across the lake at Z = 98
+  // Connects west meadow bank (X=68) to east meadow bank (X=268)!
+  bridge: {
+    zCenter: 98,
+    startX: 72,
+    endX: 264,
+    width: 10.2,
+    deckHeight: 2.35,
+    rampLength: 32,
+  },
+
+  // Branching dirt / village roads including the Lake Crossroad approach!
   dirtTrails: [
     {
       name: 'West Meadow Trail',
@@ -115,17 +134,34 @@ export const WORLD_CONFIG = {
         [356, 1.5, 212],
       ],
     },
+    {
+      name: 'Lake Crossroad Approach',
+      width: 8.6,
+      points: [
+        [5, 0.0, 98],
+        [42, 0.0, 98],
+        [72, 0.1, 98],
+      ],
+    },
+    {
+      name: 'Lake Crossroad East',
+      width: 8.6,
+      points: [
+        [264, 0.2, 98],
+        [305, 0.2, 98],
+        [345, 0.2, 98],
+      ],
+    },
   ],
 
-  // Roadside Petrol Pump & Rest Plaza ("DESI FUEL · 24/7") off main straight (right/outer side = -X!)
-  // Wide open drive-in entry & exit apron connected directly to NH-44 highway
+  // Roadside Petrol Pump & Rest Plaza + Dhaba ("DESI FUEL · 24/7")
   petrolPlaza: {
     name: 'DESI FUEL • 24/7',
-    centerX: -30,
+    centerX: -32,
     centerZ: 56,
     elevation: 0.0,
-    halfWidth: 23,      // X extent: -53 .. -7 (flush right next to road shoulder at -7m!)
-    halfLength: 32,     // Z extent: +24 .. +88 (generous angled entry & exit ramps!)
+    halfWidth: 25,
+    halfLength: 34,
     fuelZone: {
       centerX: -27,
       centerZ: 56,
@@ -134,48 +170,119 @@ export const WORLD_CONFIG = {
     },
   },
 
-  // Stylized village huts along the East Village Orchard Road
-  villageHuts: [
-    { x: 472, z: -8, rot: 0.45, color: 0xe6cfa8 },
-    { x: 498, z: 46, rot: -0.2, color: 0xd9a074 },
-    { x: 504, z: 122, rot: 0.8, color: 0xe2d5be },
-    { x: 462, z: 222, rot: -0.6, color: 0xd49a6a },
-    { x: -176, z: 14, rot: 0.3, color: 0xe5d4b7 },
+  // Village Bazaar & Detailed Architectural Houses (East Village + West Trail + Lake overlook)
+  villageBuildings: [
+    { x: 472, z: -8, rot: Math.PI * 0.55, type: 'bazaar_shop', label: 'CHAI & SNACKS', color: 0xe8d0a9, awning: 0xd94826 },
+    { x: 492, z: 42, rot: -Math.PI * 0.48, type: 'house', label: '', color: 0xdfbe9a, awning: 0x1c6e8c },
+    { x: 500, z: 96, rot: -Math.PI * 0.52, type: 'bazaar_shop', label: 'AUTO REPAIR', color: 0xe4dcc8, awning: 0x1e6f4a },
+    { x: 486, z: 152, rot: -Math.PI * 0.40, type: 'house', label: '', color: 0xd9a87c, awning: 0xc97b18 },
+    { x: 454, z: 226, rot: Math.PI * 0.9, type: 'bazaar_shop', label: 'DESI BAZAAR', color: 0xebd7b8, awning: 0x9b2c2c },
+    { x: -178, z: 14, rot: 0.25, type: 'house', label: '', color: 0xe5d4b7, awning: 0x2a6f97 },
+    { x: -168, z: -68, rot: 0.65, type: 'bazaar_shop', label: 'HIGHWAY CHAI', color: 0xead4ae, awning: 0xd95f18 },
   ],
 
-  // Spawn right before the Start/Finish gantry facing +Z straight past the Petrol Pump & Breaker 1
+  // Roadside cloth flag banners (animated with global wind vertex shader!)
+  flags: [
+    { x: -10, z: 25, color: 0xe85a2a },
+    { x: -10, z: 87, color: 0xf5be19 },
+    { x: 64, z: 90, color: 0x1d70b8 },
+    { x: 274, z: 90, color: 0xe85a2a },
+    { x: 455, z: 36, color: 0xf5be19 },
+    { x: 468, z: 118, color: 0x289944 },
+  ],
+
   spawn: {
     u: 0.982,
     laneOffset: 2.25,
-    elevationClearance: 0.82,
+    elevationClearance: 0.72,
   },
 
-  // Scenery density (batched via InstancedMesh for locked 60 FPS on mobile)
   scenery: {
-    treeCount: 280,
+    treeCount: 270,
+    bushCount: 240,
+    grassTuftCount: 520,
     rockCount: 150,
-    lampSpacingMeters: 62,
+    lampSpacingMeters: 56,
   },
 
-  // Daytime atmospheric sunlit Indian valley palette with smooth mountain haze
-  atmosphere: {
-    horizonColor: 0xd8e8f5,
-    zenithColor: 0x3b80cf,
-    fogColor: 0xd2e3f2,
-    fogNear: 185,
-    fogFar: 860,
-    sunDirection: [0.46, 0.58, 0.66],
-    sunColor: 0xfff2d8,
-    hemiSkyColor: 0xaad2ff,
-    hemiGroundColor: 0x867a52,
+  // Dynamic Time-of-Day lighting presets (Golden Evening default!)
+  lightingModes: {
+    evening: {
+      label: 'GOLDEN',
+      horizonColor: 0xf2b57e,
+      zenithColor: 0x2d5b9e,
+      fogColor: 0xdcb08e,
+      fogNear: 155,
+      fogFar: 820,
+      sunDirection: [-0.62, 0.34, 0.71],
+      sunColor: 0xffb86c,
+      sunIntensity: 2.65,
+      hemiSkyColor: 0x8ea9e6,
+      hemiGroundColor: 0x6e4e34,
+      hemiIntensity: 0.78,
+      envIntensity: 0.56,
+      emissiveBoost: 0.95,
+      headlightsOn: true,
+      bloomStrength: 0.18,
+      gradeWarmth: 0.08,
+      gradeContrast: 1.08,
+      exposure: 1.02,
+      starAlpha: 0.0,
+    },
+    day: {
+      label: 'DAY',
+      horizonColor: 0xd8e8f5,
+      zenithColor: 0x3b80cf,
+      fogColor: 0xd2e3f2,
+      fogNear: 185,
+      fogFar: 880,
+      sunDirection: [0.46, 0.62, 0.63],
+      sunColor: 0xfff3dc,
+      sunIntensity: 2.3,
+      hemiSkyColor: 0xaad2ff,
+      hemiGroundColor: 0x867a52,
+      hemiIntensity: 0.90,
+      envIntensity: 0.65,
+      emissiveBoost: 0.12,
+      headlightsOn: false,
+      bloomStrength: 0.08,
+      gradeWarmth: 0.02,
+      gradeContrast: 1.04,
+      exposure: 1.04,
+      starAlpha: 0.0,
+    },
+    night: {
+      label: 'NIGHT',
+      horizonColor: 0x1e2e4d,
+      zenithColor: 0x091124,
+      fogColor: 0x182540,
+      fogNear: 110,
+      fogFar: 640,
+      sunDirection: [0.42, 0.58, -0.68],
+      sunColor: 0xa4c4f5,
+      sunIntensity: 1.05,
+      hemiSkyColor: 0x4b6ba8,
+      hemiGroundColor: 0x262c38,
+      hemiIntensity: 0.92,
+      envIntensity: 0.44,
+      emissiveBoost: 1.85,
+      headlightsOn: true,
+      bloomStrength: 0.30,
+      gradeWarmth: -0.04,
+      gradeContrast: 1.08,
+      exposure: 1.08,
+      starAlpha: 1.0,
+    },
   },
 };
 
 export const SURFACE_TYPES = {
   ASPHALT: 'asphalt',
   PLAZA: 'plaza',
+  BRIDGE: 'bridge',
   DIRT: 'dirt',
   GRASS: 'grass',
+  WATER: 'water',
   SHOULDER: 'shoulder',
   SPEED_BREAKER: 'speed_breaker',
   BARRIER: 'barrier',
