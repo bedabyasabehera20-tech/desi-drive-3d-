@@ -1,0 +1,117 @@
+# Desi Drive 3D — Game Design Document (GDD)
+
+## 1. Vision & Identity
+**Desi Drive 3D** is a mobile-first, realistic 3D open-world highway driving experience built for **Android Chrome in landscape orientation** (targeting a locked **60 FPS**). Inspired by modern Indian national highways (`NH-44`), Phase 1 delivers a crisp daytime test loop focused on tactile **4-wheel RaycastVehicle physics**, responsive touch ergonomics, and modular architecture built for seamless future expansion (weather, traffic, fuel, and open-world zones).
+
+---
+
+## 2. Core Design Pillars
+1. **Tactile Realism Without Complexity Bloat** — Real suspension compression, body roll, speed-sensitive steering, handbrake drift transitions, automatic 5-speed shifting, and physical speed-breaker feedback.
+2. **Locked 60 FPS on Mobile Hardware** — Low draw calls via `InstancedMesh` and merged spline geometry, procedural canvas PBR textures (zero external asset stalls), DPR cap (`<= 1.5`), and texel-snapped directional shadows.
+3. **Ergonomic Landscape Touch Controls** — Multi-touch pointer-captured pedals, toggleable Steering Buttons vs. on-screen Rotating Steering Wheel, safe-area inset support, and full desktop keyboard fallback.
+4. **Modular Extension Seams** — Clean decoupling between physics, vehicle visuals, spline-driven world data, controls/cameras, UI/HUD, and Phase 2+ system hooks (`weather`, `traffic`, `fuel`).
+
+---
+
+## 3. Target Platform & Performance Budget
+| Metric | Mobile Target (Android Chrome) | Desktop Target |
+| :--- | :--- | :--- |
+| Orientation | Landscape (guided overlay in portrait) | Any |
+| Frame Rate | 60 FPS locked | 60+ FPS |
+| Device Pixel Ratio | Capped at `1.5` (Eco mode: `1.0`) | Capped at `1.75` |
+| Shadow Map | `1024×1024` PCFSoft, texel-snapped `±38m` | `2048×2048` PCFSoft |
+| Draw Calls | `< 50` per frame | `< 60` per frame |
+| Physics Step | Fixed `1/60s` (`SAPBroadphase`, max 3 substeps) | Fixed `1/60s` |
+| Network Assets | Zero required downloads (procedural textures + Web Audio) | Same |
+
+---
+
+## 4. Phase 1 Scope & Features
+
+### 4.1 Vehicle Physics (`src/physics`, `src/vehicle`)
+- **Chassis**: Sporty compact sedan/hatchback profile, `1280 kg` curb mass, lowered center of mass for natural cornering stability and realistic dive/squat/roll.
+- **4-Wheel `cannon-es` `RaycastVehicle`**:
+  - Front steering wheels with smooth **speed-sensitive steering attenuation** (`0.52 rad` low speed → `0.15 rad` high speed).
+  - Tunable live parameters via the in-game Tuning Drawer:
+    - Suspension stiffness (`k`) & damping (compression + relaxation)
+    - Ride height (rest length)
+    - Max steering angle
+    - Tire lateral grip (`frictionSlip`)
+  - Subtle **anti-roll bar** force pair across front and rear axles to prevent unrealistic tipping on speed breakers and hard drifts.
+  - **Aerodynamic drag** + speed-proportional **downforce** for planted highway stability.
+- **Handbrake Drift**: Locks rear wheels while smoothly reducing rear `frictionSlip` to initiate predictable power-slides and allow clean counter-steering.
+- **Automatic Gearbox (1–5 + Reverse)**:
+  - Calibrated gear ratios, redline/upshift/downshift RPM thresholds with hysteresis, and brief torque cut during upshifts for tactile shift feedback.
+  - Realistic RPM needle driven by wheel angular velocity, gear ratio, idle floor (`850 RPM`), and throttle revving.
+  - Intuitive Reverse engagement: holding Brake while nearly stationary smoothly shifts to `R`.
+
+### 4.2 Daytime Test Highway Loop (`src/world`)
+- **Single-Source-of-Truth Road Spline** (`CatmullRomCurve3`): Arc-length-parameterized closed loop (~1.7 km perimeter, `14 m` total paved width: two `4.5 m` lanes + `2.5 m` paved shoulders).
+- **Gentle Elevation Profile**: Smooth rolling hills (`< 6°` max grade) with zero seam gaps.
+- **Collision Architecture**: Overlapping thick static oriented `Box` slabs matching the spline tangent and width — zero edge snagging, zero tunneling, high broadphase speed — paired with smooth multi-segment raised parabolic **speed breakers (2×)** and guardrail collision barriers.
+- **Visual Details**:
+  - Procedural PBR asphalt texture (aggregate noise, subtle tire wear tracks, dashed divider, edge lines, shoulder rumble bars, roughness & bump maps).
+  - 2 yellow/black chevron hazard **speed breakers** with road approach markings and Indian-style roadside warning triangle signs.
+  - Continuous metallic W-beam guardrails, `InstancedMesh` posts, and red/white curve delineator studs.
+  - Start/Finish overhead highway gantry (`NH-44 · TEST LOOP`), kilometer marker posts, stylized low-poly trees, power pylons, seamless grass/plateau terrain skirt, and distant layered low-poly hills.
+  - Custom GLSL daytime atmospheric sky dome + procedural `PMREMGenerator` environment lighting.
+
+### 4.3 Controls, Cameras & Audio (`src/controls`, `src/ui`)
+- **Touch Controls** (multi-touch via Pointer Events + pointer capture):
+  - Steering mode toggle (persisted in `localStorage`): **Left/Right Buttons** OR **Rotating Steering Wheel**.
+  - **Accelerator** pedal, **Brake / Reverse** pedal, **Handbrake** lever/button.
+- **Keyboard Fallback**: `W/S` or `↑/↓` throttle/brake, `A/D` or `←/→` steer, `Space` handbrake, `C` camera switch, `R` reset car, `V` toggle steering mode, `M` mute audio.
+- **Cameras**:
+  - **Chase Cam**: Velocity-aligned spring damping, subtle dynamic FOV expansion with speed, steering look-ahead, ground clearance clamp.
+  - **Hood Cam**: Mounted above the sculpted hood with visible front fenders, wipers, and pitch/roll road feedback.
+- **HUD**:
+  - Crisp automotive instrument cluster: **KM/H speedometer** (numeric + radial arc), **RPM bar** (amber → redline flash), **Gear indicator (`R` / `N` / `1`–`5`)**, drift/brake status pips.
+  - Discreet live **FPS counter** for phone benchmarking.
+  - Quick utility strip: Camera Switch, Steering Mode, Audio Mute, Reset, Fullscreen, Live Tuning Drawer.
+- **Procedural Web Audio** (`EngineAudio`): Engine harmonic synthesis mapped to RPM & load, filtered wind rush at speed, tire skid noise on drift/hard braking, and soft suspension thump over speed breakers.
+
+---
+
+## 5. Folder Architecture
+```text
+desi-drive-3d-/
+├── GDD.md
+├── index.html
+├── vite.config.js
+├── .github/workflows/deploy.yml
+└── src/
+    ├── main.js                   # App bootstrap & entry point
+    ├── core/
+    │   └── GameEngine.js         # Main loop, fixed physics step, resize, lifecycle
+    ├── physics/
+    │   ├── physicsConfig.js      # Centralized tunable vehicle & world constants
+    │   └── PhysicsWorld.js       # cannon-es World, materials, accumulator, static helpers
+    ├── vehicle/
+    │   ├── VehiclePhysics.js     # RaycastVehicle, anti-roll, gearbox, steering, drift
+    │   ├── VehicleMesh.js        # Procedural 3D sedan/hatchback, wheels, lights, skid marks
+    │   └── VehicleController.js  # Bridges input, physics, mesh, and audio hooks
+    ├── world/
+    │   ├── worldConfig.js        # Highway layout, hills, speed breakers, density config
+    │   ├── RoadSpline.js         # Closed CatmullRom spline & arc-length sampling API
+    │   ├── textures.js           # Procedural canvas PBR textures (asphalt, signs, metal)
+    │   └── WorldBuilder.js       # Road, speed breakers, guardrails, terrain, sky, lighting
+    ├── controls/
+    │   ├── InputManager.js       # Multi-touch buttons/wheel + keyboard unified input
+    │   └── CameraController.js   # Chase & Hood spring-damped cameras
+    ├── ui/
+    │   ├── HUD.js                # Speedometer, RPM, gear, controls, tuning drawer, overlays
+    │   └── EngineAudio.js        # Lightweight procedural Web Audio synthesizer
+    ├── systems/
+    │   └── SystemHooks.js        # Modular Phase 2+ seams: weather, traffic, fuel
+    └── styles/
+        └── main.css              # Mobile-first landscape responsive CSS design system
+```
+
+---
+
+## 6. Future Roadmap (Phase 2+ Extension Seams)
+`src/systems/SystemHooks.js` exposes clean `update(dt, context)` hooks and read-only world/vehicle state snapshots so future modules plug in without rewriting Phase 1 core code:
+- **Weather System**: Dynamic rain/monsoon/fog/night cycle modulating `physics.weatherGripMultiplier`, `world.fog`, sky shader sun angle, and vehicle headlamp activation.
+- **Traffic System**: Queries `RoadSpline.sampleAtDistance(s)` and lane offsets (`±2.25 m`) to spawn low-poly buses, trucks, autos, and sedans with pooled `InstancedMesh` rendering and spatial overtaking.
+- **Fuel & Highway Stations**: Consumes `telemetry.throttle`, `telemetry.rpm`, and `telemetry.speedKmh` to calculate liters burned, emits low-fuel alerts to `HUD`, and refuels inside highway petrol pump trigger zones.
+- **Open-World Expansion**: Additional spline connectors, highway dhaba stops, toll plazas, and city bypasses.

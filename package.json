@@ -1,0 +1,19 @@
+{
+  "name": "desi-drive-3d",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Mobile-first 3D open-world driving game powered by Three.js and cannon-es RaycastVehicle",
+  "scripts": {
+    "dev": "vite --host",
+    "build": "vite build",
+    "preview": "vite preview --host"
+  },
+  "dependencies": {
+    "cannon-es": "^0.20.0",
+    "three": "^0.188.0"
+  },
+  "devDependencies": {
+    "vite": "^8.4.6"
+  }
+}
