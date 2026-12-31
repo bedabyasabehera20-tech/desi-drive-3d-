@@ -2,23 +2,17 @@ import * as CANNON from 'cannon-es';
 import { DEFAULT_PHYSICS_CONFIG } from '../physics/physicsConfig.js';
 
 /**
- * 4-wheel RaycastVehicle physics simulation with:
- *  - tunable suspension stiffness, damping, ride height, steering angle & grip
- *  - speed-sensitive steering attenuation (smooth falloff at highway speed)
- *  - front & rear anti-roll bar forces (prevents flipping on corners & speed breakers)
- *  - automatic 5-speed gearbox + Reverse with shift hysteresis & RPM simulation
- *  - rear handbrake drift (locks rear wheels + drops rear frictionSlip cleanly)
- *  - aerodynamic drag, rolling resistance, and speed-dependent downforce
- *
- * Right-handed convention (verified on cannon-es 0.20.0):
- *  - Car forward = +Z, up = +Y, left = +X, right = -X
- *  - Negative engineForce drives FORWARD (+Z); positive drives REVERSE (-Z)
- *  - Positive steeringValue turns LEFT (+X); negative turns RIGHT (-X)
+ * 4-wheel RaycastVehicle physics simulation (Phase 2 Open World):
+ *  - Smooth progressive handbrake drift (prevents abrupt 180° snap spin-outs)
+ *  - Low-friction glancing wall-scrape deflection preserving tangential momentum
+ *  - Realistic weight transfer (pitch/dive/squat/roll) & progressive braking ramp
+ *  - Surface-dependent grip & rolling drag (asphalt, plaza, dirt, grass, speed_breaker)
+ *  - Tiny non-zero raycast direction offset to eliminate vertical Heightfield edge misses
  */
 export class VehiclePhysics {
-  constructor(physicsWorld, config = DEFAULT_PHYSICS_CONFIG) {
+  constructor(physicsWorld, config = DEFAULT_PHYSICS_CONFIG, openWorldData = null) {
     this.physicsWorld = physicsWorld;
-    // Deep clone tunable settings so live sliders & reset never mutate defaults
+    this.openWorld = openWorldData;
     this.config = structuredClone(config);
     this.tuning = {
       suspensionStiffness: this.config.wheels.suspensionStiffness,
@@ -30,8 +24,6 @@ export class VehiclePhysics {
     };
 
     const { chassis, wheels } = this.config;
-
-    // Lowered center of mass box gives planted, realistic cornering dive/squat/roll
     const chassisShape = new CANNON.Box(
       new CANNON.Vec3(chassis.width * 0.5, chassis.height * 0.5, chassis.length * 0.5)
     );
@@ -44,6 +36,44 @@ export class VehiclePhysics {
       allowSleep: false,
     });
 
+    // Glancing wall-scrape handler: preserve tangential slide velocity along barriers/walls
+    this._lastVelX = 0;
+    this._lastVelZ = 0;
+    this._lastScrapeTime = 0;
+    this.chassisBody.addEventListener('collide', (e) => {
+      const other = e.body;
+      if (!other || !other.userData || other.userData.surface !== 'barrier') return;
+      const now = performance.now();
+      if (now - this._lastScrapeTime < 80) return;
+
+      const preSpeed = Math.hypot(this._lastVelX, this._lastVelZ);
+      if (preSpeed < 3.5) return;
+
+      const contact = e.contact;
+      // Normal pointing away from barrier toward chassis
+      const n = contact.ni;
+      const sign = contact.bi === this.chassisBody ? 1 : -1;
+      const nx = n.x * sign;
+      const nz = n.z * sign;
+      const nLen = Math.hypot(nx, nz);
+      if (nLen < 0.2) return;
+      const unx = nx / nLen;
+      const unz = nz / nLen;
+
+      // Project pre-collision velocity onto wall tangent so shallow hits slide cleanly!
+      const dotN = this._lastVelX * unx + this._lastVelZ * unz;
+      const impactFrac = Math.abs(dotN) / preSpeed;
+      if (impactFrac < 0.78) {
+        this._lastScrapeTime = now;
+        const tx = this._lastVelX - dotN * unx;
+        const tz = this._lastVelZ - dotN * unz;
+        const bounce = Math.min(4.2, Math.max(1.2, Math.abs(dotN) * 0.35));
+        this.chassisBody.velocity.x = tx * 0.90 + unx * bounce;
+        this.chassisBody.velocity.z = tz * 0.90 + unz * bounce;
+        this.chassisBody.angularVelocity.y *= 0.45;
+      }
+    });
+
     this.vehicle = new CANNON.RaycastVehicle({
       chassisBody: this.chassisBody,
       indexRightAxis: 0,
@@ -51,9 +81,12 @@ export class VehiclePhysics {
       indexForwardAxis: 2,
     });
 
+    // Tiny non-zero XZ bias guarantees CANNON.Heightfield never hits vertical-ray edge NaN
+    const rayDir = new CANNON.Vec3(0.00025, -1, 0.00025).unit();
+
     const wheelOptions = {
       radius: wheels.radius,
-      directionLocal: new CANNON.Vec3(0, -1, 0),
+      directionLocal: rayDir,
       suspensionStiffness: wheels.suspensionStiffness,
       suspensionRestLength: wheels.suspensionRestLength,
       frictionSlip: wheels.frontFrictionSlip,
@@ -67,14 +100,12 @@ export class VehiclePhysics {
       useCustomSlidingRotationalSpeed: true,
     };
 
-    // Wheel order: 0 = FL, 1 = FR, 2 = RL, 3 = RR
     const wheelCoords = [
       [wheels.trackHalfWidth, wheels.connectionY, wheels.frontZ, true],
       [-wheels.trackHalfWidth, wheels.connectionY, wheels.frontZ, true],
       [wheels.trackHalfWidth, wheels.connectionY, wheels.rearZ, false],
       [-wheels.trackHalfWidth, wheels.connectionY, wheels.rearZ, false],
     ];
-
     for (const [x, y, z, isFrontWheel] of wheelCoords) {
       this.vehicle.addWheel({
         ...wheelOptions,
@@ -83,26 +114,27 @@ export class VehiclePhysics {
         frictionSlip: isFrontWheel ? wheels.frontFrictionSlip : wheels.rearFrictionSlip,
       });
     }
-
     this.vehicle.addToWorld(physicsWorld.world);
 
-    // Drivetrain / steering runtime state
-    this.steerAngleNorm = 0;        // -1 (left) to +1 (right)
+    // Runtime state
+    this.steerAngleNorm = 0;
     this.currentSteerRad = 0;
-    this.gear = 1;                  // -1 = Reverse, 0 = Neutral, 1..5 = Forward
+    this.brakeBlend = 0;        // progressive brake ramp [0..1]
+    this.driftBlend = 0;        // progressive handbrake drift blend [0..1]
+    this.gear = 1;
     this.rpm = this.config.gearbox.idleRpm;
     this.shiftTimer = 0;
     this.reverseHoldTimer = 0;
     this.speedKmh = 0;
-    this.forwardSpeed = 0;          // signed m/s along car +Z
-    this.lateralSpeed = 0;          // signed m/s along car +X
+    this.forwardSpeed = 0;
+    this.lateralSpeed = 0;
+    this.surface = 'asphalt';
     this.isDrifting = false;
     this.isBraking = false;
     this.isReversing = false;
-    this.suspensionImpact = 0;      // pulse emitted when hitting speed breakers
+    this.suspensionImpact = 0;
     this._prevSuspComp = [0, 0, 0, 0];
 
-    // Pre-allocated scratch vectors (zero GC in physics loop)
     this._forwardWorld = new CANNON.Vec3();
     this._rightWorld = new CANNON.Vec3();
     this._upWorld = new CANNON.Vec3();
@@ -112,7 +144,6 @@ export class VehiclePhysics {
     this._tempForce = new CANNON.Vec3();
     this._tempPoint = new CANNON.Vec3();
 
-    // Public read-only telemetry snapshot consumed by HUD, Audio, Camera, and SystemHooks
     this.telemetry = {
       speedKmh: 0,
       signedSpeedKmh: 0,
@@ -122,6 +153,7 @@ export class VehiclePhysics {
       gearLabel: '1',
       throttle: 0,
       brake: 0,
+      brakeBlend: 0,
       handbrake: false,
       steerNorm: 0,
       steerRad: 0,
@@ -132,20 +164,14 @@ export class VehiclePhysics {
       lateralSlip: 0,
       groundedWheels: 4,
       suspensionImpact: 0,
+      surface: 'asphalt',
+      isOffRoad: false,
     };
   }
 
-  /**
-   * Place car upright at a spawn transform (Three.js or cannon-es Vector3 / Quaternion).
-   */
   setTransform(position, quaternion) {
     this.chassisBody.position.set(position.x, position.y, position.z);
-    this.chassisBody.quaternion.set(
-      quaternion.x,
-      quaternion.y,
-      quaternion.z,
-      quaternion.w
-    );
+    this.chassisBody.quaternion.set(quaternion.x, quaternion.y, quaternion.z, quaternion.w);
     this.chassisBody.velocity.setZero();
     this.chassisBody.angularVelocity.setZero();
     this.chassisBody.force.setZero();
@@ -153,11 +179,15 @@ export class VehiclePhysics {
 
     this.steerAngleNorm = 0;
     this.currentSteerRad = 0;
+    this.brakeBlend = 0;
+    this.driftBlend = 0;
     this.gear = 1;
     this.rpm = this.config.gearbox.idleRpm;
     this.shiftTimer = 0;
     this.reverseHoldTimer = 0;
     this.suspensionImpact = 0;
+    this._lastVelX = 0;
+    this._lastVelZ = 0;
 
     for (let i = 0; i < 4; i++) {
       this.vehicle.applyEngineForce(0, i);
@@ -168,12 +198,8 @@ export class VehiclePhysics {
     this.vehicle.updateVehicle(this.config.fixedTimeStep);
   }
 
-  /**
-   * Apply a live tuning update from the HUD Tuning Drawer.
-   */
   applyTuning(partial) {
     Object.assign(this.tuning, partial);
-    // Keep rebound damping proportional whenever user tweaks compression damping
     if (partial.dampingCompression !== undefined && partial.dampingRelaxation === undefined) {
       this.tuning.dampingRelaxation = +(partial.dampingCompression * 1.35).toFixed(2);
     }
@@ -186,56 +212,64 @@ export class VehiclePhysics {
     }
   }
 
-  /**
-   * Fixed-timestep physics tick invoked before `world.step(fixedDt)`.
-   * @param {number} dt fixed timestep (1/60)
-   * @param {{throttle:number, brake:number, steer:number, handbrake:boolean, directSteer?:boolean}} input
-   * @param {number} weatherGripMultiplier multiplier from Weather hook (1.0 = dry daytime)
-   */
   update(dt, input, weatherGripMultiplier = 1.0) {
-    const { chassis, wheels, steering, drivetrain, gearbox, antiRoll } = this.config;
+    const { wheels, steering, drivetrain, antiRoll, surfaces } = this.config;
     const body = this.chassisBody;
 
-    // Basis vectors in world space
+    // Remember pre-step horizontal velocity for glancing wall scrapes
+    this._lastVelX = body.velocity.x;
+    this._lastVelZ = body.velocity.z;
+
     body.quaternion.vmult(this._localForward, this._forwardWorld);
-    body.quaternion.vmult(this._localLeft, this._rightWorld); // +X local = left
+    body.quaternion.vmult(this._localLeft, this._rightWorld);
     body.quaternion.vmult(this._localUp, this._upWorld);
 
-    // Velocity projections
     this.forwardSpeed = body.velocity.dot(this._forwardWorld);
     this.lateralSpeed = body.velocity.dot(this._rightWorld);
     const totalSpeedMs = Math.hypot(this.forwardSpeed, this.lateralSpeed);
     this.speedKmh = totalSpeedMs * 3.6;
 
+    // Query live terrain surface under the car
+    this.surface = this.openWorld
+      ? this.openWorld.getSurfaceAt(body.position.x, body.position.z)
+      : 'asphalt';
+    const surfProps = surfaces[this.surface] || surfaces.asphalt;
+    const isOffRoad = this.surface === 'dirt' || this.surface === 'grass';
+
     // --- 1. Speed-sensitive steering ---
-    // Input steer: -1 = left, +1 = right.
     const steerInput = Math.max(-1, Math.min(1, input.steer));
     const rate = input.directSteer
       ? steering.wheelModeRate
       : Math.abs(steerInput) > Math.abs(this.steerAngleNorm)
         ? steering.steerRate
         : steering.returnRate;
-    const alpha = Math.min(1, rate * dt);
-    this.steerAngleNorm += (steerInput - this.steerAngleNorm) * alpha;
+    this.steerAngleNorm += (steerInput - this.steerAngleNorm) * Math.min(1, rate * dt);
     if (Math.abs(steerInput) < 0.001 && Math.abs(this.steerAngleNorm) < 0.004) {
       this.steerAngleNorm = 0;
     }
 
-    // Smooth falloff from low-speed nimble turn to high-speed calm highway stability
     const speedT = 1 - Math.exp(-this.speedKmh / steering.speedFalloffKmh);
     const maxAngle =
       this.tuning.maxAngleLowSpeed +
       (steering.maxAngleHighSpeed - this.tuning.maxAngleLowSpeed) * speedT;
-
-    // Slight negative sign because +steeringValue turns toward +X (LEFT)
     this.currentSteerRad = -this.steerAngleNorm * maxAngle;
     this.vehicle.setSteeringValue(this.currentSteerRad, 0);
     this.vehicle.setSteeringValue(this.currentSteerRad, 1);
 
-    // --- 2. Throttle / Brake / Reverse state machine ---
-    let throttle = Math.max(0, Math.min(1, input.throttle));
-    let brake = Math.max(0, Math.min(1, input.brake));
+    // --- 2. Progressive Throttle / Brake / Reverse & Smooth Drift Blend ---
+    const throttle = Math.max(0, Math.min(1, input.throttle));
+    const brakeInput = Math.max(0, Math.min(1, input.brake));
     const handbrake = !!input.handbrake;
+
+    // Smooth brake ramp (eliminates instant dead-stop feel!)
+    const brakeTarget = brakeInput;
+    const brakeRate = brakeTarget > this.brakeBlend ? drivetrain.brakeRampRate : 9.0;
+    this.brakeBlend += (brakeTarget - this.brakeBlend) * Math.min(1, brakeRate * dt);
+
+    // Smooth progressive drift transition (eliminates snap 180° spin-out!)
+    const driftTarget = handbrake ? 1 : 0;
+    const driftRate = handbrake ? drivetrain.driftBlendInRate : drivetrain.driftBlendOutRate;
+    this.driftBlend += (driftTarget - this.driftBlend) * Math.min(1, driftRate * dt);
 
     let engineForceTotal = 0;
     let frontBrake = 0;
@@ -244,71 +278,70 @@ export class VehiclePhysics {
     this.isReversing = false;
 
     if (this.forwardSpeed > 1.2) {
-      // Moving forward: brake pedal slows the car, throttle accelerates
       this.reverseHoldTimer = 0;
       if (this.gear < 1) this.gear = 1;
-      if (brake > 0.05) {
-        frontBrake = drivetrain.maxBrakeForce * 1.25 * brake;
-        rearBrake = drivetrain.maxBrakeForce * 0.85 * brake;
+      if (brakeInput > 0.04) {
+        // Off-road ABS softens braking slightly to prevent instant lockup
+        const surfBrakeScale = isOffRoad ? 0.78 : 1.0;
+        frontBrake = drivetrain.maxBrakeForce * 1.2 * this.brakeBlend * surfBrakeScale;
+        rearBrake = drivetrain.maxBrakeForce * 0.8 * this.brakeBlend * surfBrakeScale;
         this.isBraking = true;
       }
-      if (throttle > 0.01 && brake < 0.15) {
+      if (throttle > 0.01 && brakeInput < 0.15) {
         engineForceTotal = this._computeForwardDriveForce(throttle, dt);
-      } else if (throttle < 0.05 && brake < 0.05) {
-        // Subtle natural engine braking on lift-off
+      } else if (throttle < 0.05 && brakeInput < 0.05) {
         this._applyLongitudinalForce(-drivetrain.engineBrakeForce);
       }
     } else if (this.forwardSpeed < -0.8) {
-      // Currently reversing: brake pedal continues reverse if held; throttle brakes forward
-      if (brake > 0.05 && throttle < 0.05) {
+      if (brakeInput > 0.05 && throttle < 0.05) {
         this.gear = -1;
         this.isReversing = true;
         if (this.speedKmh < drivetrain.reverseMaxKmh) {
-          engineForceTotal = -drivetrain.reverseEngineForce * brake; // negative = reverse force below
+          engineForceTotal = -drivetrain.reverseEngineForce * brakeInput;
         }
       } else if (throttle > 0.05) {
-        frontBrake = drivetrain.maxBrakeForce * 1.2 * throttle;
-        rearBrake = drivetrain.maxBrakeForce * 0.9 * throttle;
+        frontBrake = drivetrain.maxBrakeForce * 1.15 * throttle;
+        rearBrake = drivetrain.maxBrakeForce * 0.85 * throttle;
         this.isBraking = true;
         this.isReversing = true;
       }
     } else {
-      // Near standstill: throttle goes forward (1st), holding brake shifts smoothly into Reverse
       if (throttle > 0.05) {
         this.reverseHoldTimer = 0;
         this.gear = 1;
         engineForceTotal = this._computeForwardDriveForce(throttle, dt);
-      } else if (brake > 0.15) {
+      } else if (brakeInput > 0.15) {
         this.reverseHoldTimer += dt;
         if (this.reverseHoldTimer > 0.22 || this.gear === -1) {
           this.gear = -1;
           this.isReversing = true;
-          engineForceTotal = -drivetrain.reverseEngineForce * brake;
+          engineForceTotal = -drivetrain.reverseEngineForce * brakeInput;
         } else {
-          frontBrake = drivetrain.maxBrakeForce * brake;
-          rearBrake = drivetrain.maxBrakeForce * brake;
+          frontBrake = drivetrain.maxBrakeForce * this.brakeBlend;
+          rearBrake = drivetrain.maxBrakeForce * this.brakeBlend;
           this.isBraking = true;
         }
       } else {
         this.reverseHoldTimer = 0;
         if (this.gear === -1) this.gear = 1;
-        // Soft parking hold when no pedals pressed so car doesn't creep on gentle hills
-        frontBrake = 16;
-        rearBrake = 16;
+        frontBrake = 14;
+        rearBrake = 14;
       }
     }
 
-    // Handbrake locks rear wheels & trims engine torque slightly for controllable drifts
-    if (handbrake) {
-      rearBrake = Math.max(rearBrake, drivetrain.handbrakeForce);
-      if (engineForceTotal > 0) engineForceTotal *= 0.45;
-      this.isBraking = this.isBraking || Math.abs(this.forwardSpeed) > 1.0;
+    // Progressive handbrake rear lock (keeps slight rear roll so drifts feel buttery!)
+    if (this.driftBlend > 0.01) {
+      rearBrake = Math.max(rearBrake, drivetrain.handbrakeForce * this.driftBlend);
+      if (engineForceTotal > 0) {
+        engineForceTotal *= 1 - 0.35 * this.driftBlend;
+      }
+      if (handbrake && totalSpeedMs > 1.2) {
+        this.isBraking = true;
+      }
     }
 
-    // Update automatic gearbox RPM & shift logic
-    this._updateGearbox(dt, throttle, brake, handbrake);
+    this._updateGearbox(dt, throttle, brakeInput, handbrake);
 
-    // Apply wheel forces (cannon-es: NEGATIVE force propels forward +Z!)
     const frontShare = engineForceTotal * drivetrain.frontTorqueSplit;
     const rearShare = engineForceTotal * drivetrain.rearTorqueSplit;
     this.vehicle.applyEngineForce(-frontShare * 0.5, 0);
@@ -321,24 +354,22 @@ export class VehiclePhysics {
     this.vehicle.setBrake(rearBrake, 2);
     this.vehicle.setBrake(rearBrake, 3);
 
-    // --- 3. Dynamic tire grip (handbrake drift + tuning + weather hook) ---
-    const combinedGrip = this.tuning.gripMultiplier * weatherGripMultiplier;
+    // --- 3. Surface-dependent grip & progressive drift rear slip ---
+    const combinedGrip = this.tuning.gripMultiplier * weatherGripMultiplier * surfProps.grip;
     const frontSlip = wheels.frontFrictionSlip * combinedGrip;
-    const speedDriftEase = this.speedKmh > 25 ? 1.0 : 0.72;
-    const rearSlipTarget = handbrake
-      ? wheels.driftRearFrictionSlip * combinedGrip * speedDriftEase
-      : wheels.rearFrictionSlip * combinedGrip;
+    const baseRearSlip = wheels.rearFrictionSlip * combinedGrip;
+    const driftRearSlip = wheels.driftRearFrictionSlip * combinedGrip;
+    const rearSlip = baseRearSlip + (driftRearSlip - baseRearSlip) * this.driftBlend;
 
     this.vehicle.wheelInfos[0].frictionSlip = frontSlip;
     this.vehicle.wheelInfos[1].frictionSlip = frontSlip;
-    this.vehicle.wheelInfos[2].frictionSlip +=
-      (rearSlipTarget - this.vehicle.wheelInfos[2].frictionSlip) * Math.min(1, 14 * dt);
-    this.vehicle.wheelInfos[3].frictionSlip = this.vehicle.wheelInfos[2].frictionSlip;
+    this.vehicle.wheelInfos[2].frictionSlip = rearSlip;
+    this.vehicle.wheelInfos[3].frictionSlip = rearSlip;
 
-    // --- 4. Aerodynamic drag, rolling resistance & speed-dependent downforce ---
+    // --- 4. Aerodynamic drag, surface rolling resistance & downforce ---
     const vSq = totalSpeedMs * totalSpeedMs;
     if (totalSpeedMs > 0.1) {
-      const dragMag = drivetrain.aeroDragCoeff * vSq + drivetrain.rollingResistance;
+      const dragMag = drivetrain.aeroDragCoeff * vSq + surfProps.drag;
       const invSpeed = 1 / totalSpeedMs;
       this._tempForce.set(
         -body.velocity.x * invSpeed * dragMag,
@@ -348,7 +379,18 @@ export class VehiclePhysics {
       body.applyForce(this._tempForce);
     }
 
-    // --- 5. Anti-roll bar + suspension impact detection (speed breakers!) ---
+    // Subtle off-road terrain micro-vibration (gives grass & dirt real tactile feedback!)
+    if (isOffRoad && totalSpeedMs > 3.0) {
+      const microBump =
+        Math.sin(body.position.x * 1.4 + body.position.z * 1.1) *
+        surfProps.bump *
+        Math.min(1, totalSpeedMs / 18) *
+        900;
+      this._tempForce.set(0, microBump, 0);
+      body.applyForce(this._tempForce);
+    }
+
+    // --- 5. Anti-roll bars, slip angle & smooth drift yaw stabilization ---
     this._applyAntiRoll(0, 1, antiRoll.frontStiffness);
     this._applyAntiRoll(2, 3, antiRoll.rearStiffness);
 
@@ -362,21 +404,28 @@ export class VehiclePhysics {
       if (compRate > maxSpike) maxSpike = compRate;
       this._prevSuspComp[i] = comp;
     }
-    if (maxSpike > 0.75) {
-      this.suspensionImpact = Math.min(1, maxSpike / 2.2);
-    } else {
-      this.suspensionImpact = Math.max(0, this.suspensionImpact - dt * 5.5);
-    }
+    this.suspensionImpact =
+      maxSpike > 0.65 ? Math.min(1, maxSpike / 2.0) : Math.max(0, this.suspensionImpact - dt * 5.0);
 
-    // Detect clean lateral slip / drift state
     const slipAngle =
-      totalSpeedMs > 4.0 ? Math.abs(Math.atan2(this.lateralSpeed, Math.abs(this.forwardSpeed) + 0.5)) : 0;
+      totalSpeedMs > 4.0
+        ? Math.abs(Math.atan2(this.lateralSpeed, Math.abs(this.forwardSpeed) + 0.6))
+        : 0;
     this.isDrifting =
       groundedWheels >= 2 &&
-      totalSpeedMs > 5.2 &&
-      (slipAngle > 0.16 || (handbrake && Math.abs(this.steerAngleNorm) > 0.18));
+      totalSpeedMs > 5.0 &&
+      (slipAngle > 0.15 || (this.driftBlend > 0.3 && Math.abs(this.steerAngleNorm) > 0.15));
 
-    // Gentle upright stabilization when airborne or extreme roll (> 60 deg)
+    // Gentle yaw damping during slides keeps power-slides controllable instead of spinning out
+    if (groundedWheels >= 2 && (this.driftBlend > 0.15 || slipAngle > 0.25)) {
+      const maxYaw = 1.65;
+      if (Math.abs(body.angularVelocity.y) > maxYaw) {
+        body.angularVelocity.y *= drivetrain.driftYawDamping;
+      } else if (slipAngle > 0.42) {
+        body.angularVelocity.y *= 0.94;
+      }
+    }
+
     if (groundedWheels === 0) {
       body.angularVelocity.x *= 0.985;
       body.angularVelocity.z *= 0.985;
@@ -389,12 +438,13 @@ export class VehiclePhysics {
     t.rpm = Math.round(this.rpm);
     t.rpmRatio = Math.max(
       0,
-      Math.min(1, (this.rpm - gearbox.idleRpm) / (gearbox.redlineRpm - gearbox.idleRpm))
+      Math.min(1, (this.rpm - this.config.gearbox.idleRpm) / (this.config.gearbox.redlineRpm - this.config.gearbox.idleRpm))
     );
     t.gear = this.gear;
     t.gearLabel = this.gear === -1 ? 'R' : this.gear === 0 ? 'N' : String(this.gear);
     t.throttle = throttle;
-    t.brake = brake;
+    t.brake = brakeInput;
+    t.brakeBlend = this.brakeBlend;
     t.handbrake = handbrake;
     t.steerNorm = this.steerAngleNorm;
     t.steerRad = this.currentSteerRad;
@@ -405,25 +455,21 @@ export class VehiclePhysics {
     t.lateralSlip = slipAngle;
     t.groundedWheels = groundedWheels;
     t.suspensionImpact = this.suspensionImpact;
+    t.surface = this.surface;
+    t.isOffRoad = isOffRoad;
   }
 
   _computeForwardDriveForce(throttle, dt) {
     const { drivetrain, gearbox } = this.config;
     if (this.speedKmh >= drivetrain.topSpeedKmh) return 0;
-
-    // Brief realistic torque cut during automatic upshift
     if (this.shiftTimer > 0) {
       this.shiftTimer = Math.max(0, this.shiftTimer - dt);
-      return drivetrain.peakEngineForce * 0.18 * throttle;
+      return drivetrain.peakEngineForce * 0.16 * throttle;
     }
-
-    // Gear-ratio torque curve (snappy launch in 1st, long cruising pulls in 4th/5th)
     const g = Math.max(1, Math.min(5, this.gear));
     const ratioScale = [0, 1.0, 0.78, 0.60, 0.46, 0.36][g];
-    // Torque curve peaks around 55-82% RPM and tapers gracefully at redline
     const normRpm = Math.max(0, Math.min(1.08, this.rpm / gearbox.redlineRpm));
     const torqueCurve = 0.72 + 0.38 * Math.sin(Math.min(1, normRpm) * Math.PI * 0.88);
-    // Slight high-speed taper toward topSpeedKmh
     const topFade = 1 - Math.pow(Math.min(1, this.speedKmh / drivetrain.topSpeedKmh), 2.8);
     return drivetrain.peakEngineForce * ratioScale * torqueCurve * Math.max(0, topFade) * throttle;
   }
@@ -442,7 +488,6 @@ export class VehiclePhysics {
       return;
     }
 
-    // Predictable automatic upshift / downshift bands with hysteresis
     if (this.gear >= 1 && this.shiftTimer <= 0) {
       const upSpeed = gearbox.upshiftSpeeds[this.gear];
       const downSpeed = gearbox.downshiftSpeeds[this.gear];
@@ -462,7 +507,7 @@ export class VehiclePhysics {
       gearbox.maxRpm,
       Math.max(freeRev, coupledRpm + (handbrake && throttle > 0.2 ? 950 : 0))
     );
-    const rpmLerp = targetRpm > this.rpm ? 9.5 : 6.2;
+    const rpmLerp = targetRpm > this.rpm ? 9.5 : 6.0;
     this.rpm += (targetRpm - this.rpm) * Math.min(1, rpmLerp * dt);
   }
 
@@ -478,31 +523,21 @@ export class VehiclePhysics {
   _applyAntiRoll(leftIdx, rightIdx, stiffness) {
     const wl = this.vehicle.wheelInfos[leftIdx];
     const wr = this.vehicle.wheelInfos[rightIdx];
-    let travelL = 1.0;
-    let travelR = 1.0;
-    if (wl.isInContact) {
-      travelL = Math.max(0, Math.min(1, wl.suspensionLength / wl.suspensionRestLength));
-    }
-    if (wr.isInContact) {
-      travelR = Math.max(0, Math.min(1, wr.suspensionLength / wr.suspensionRestLength));
-    }
-    const antiRollForce = (travelL - travelR) * stiffness;
+    const travelL = wl.isInContact
+      ? Math.max(0, Math.min(1, wl.suspensionLength / wl.suspensionRestLength))
+      : 1.0;
+    const travelR = wr.isInContact
+      ? Math.max(0, Math.min(1, wr.suspensionLength / wr.suspensionRestLength))
+      : 1.0;
+    const f = (travelL - travelR) * stiffness;
 
     if (wl.isInContact) {
-      this._tempForce.set(
-        this._upWorld.x * -antiRollForce,
-        this._upWorld.y * -antiRollForce,
-        this._upWorld.z * -antiRollForce
-      );
+      this._tempForce.set(-this._upWorld.x * f, -this._upWorld.y * f, -this._upWorld.z * f);
       this._tempPoint.copy(wl.chassisConnectionPointWorld).vsub(this.chassisBody.position);
       this.chassisBody.applyForce(this._tempForce, this._tempPoint);
     }
     if (wr.isInContact) {
-      this._tempForce.set(
-        this._upWorld.x * antiRollForce,
-        this._upWorld.y * antiRollForce,
-        this._upWorld.z * antiRollForce
-      );
+      this._tempForce.set(this._upWorld.x * f, this._upWorld.y * f, this._upWorld.z * f);
       this._tempPoint.copy(wr.chassisConnectionPointWorld).vsub(this.chassisBody.position);
       this.chassisBody.applyForce(this._tempForce, this._tempPoint);
     }

@@ -115,3 +115,14 @@ desi-drive-3d-/
 - **Traffic System**: Queries `RoadSpline.sampleAtDistance(s)` and lane offsets (`±2.25 m`) to spawn low-poly buses, trucks, autos, and sedans with pooled `InstancedMesh` rendering and spatial overtaking.
 - **Fuel & Highway Stations**: Consumes `telemetry.throttle`, `telemetry.rpm`, and `telemetry.speedKmh` to calculate liters burned, emits low-fuel alerts to `HUD`, and refuels inside highway petrol pump trigger zones.
 - **Open-World Expansion**: Additional spline connectors, highway dhaba stops, toll plazas, and city bypasses.
+
+---
+
+## 7. Phase 2 Open-World Realism Upgrade (Implemented)
+- **Continuous 1.6 km × 1.6 km Procedural Heightmap (`TerrainNoise.js`, `OpenWorldData.js`)**: Multi-octave fBM rolling meadows + ridged multifractal mountain ranges backed by a synchronized `CANNON.Heightfield` collider (`elementSize = 12.5 m`) so players can drive freely anywhere across the valley.
+- **Zero Mountain Clipping**: Strict **25 m corridor flattening buffer** around the paved `NH-44` highway loop, all 3 branching dirt/village roads (`West Meadow Trail`, `North Hill Viewpoint Loop`, `East Village Orchard Road`), and the **Desi Fuel · 24/7 Petrol Pump & Rest Plaza**.
+- **Wide-Open Highway Exits**: Continuous guardrails removed; W-beam guardrails appear solely on 2 scenic outer cliff/embankment curves (`u ∈ [0.215, 0.275]` and `[0.745, 0.805]`).
+- **Height + Slope Terrain Shading & Multi-Tiered Scenery**: Blends sandy shoulders, olive meadows, dry scrub, granite cliff slopes, and misty alpine peaks with procedural noise texture, plus 3-tier broadleaf trees, granite boulders, and village huts placed strictly outside road corridors.
+- **360° Touch & Mouse Free-Look Orbit Camera**: Drag anywhere on the open canvas to orbit horizontally and adjust pitch vertically; automatically recenters smoothly after **2.5 s** when driving forward and preserves the chosen angle while stationary.
+- **Enhanced Physics & Visual FX**: Smooth progressive handbrake drift (`driftBlend` + yaw damping), zero-friction glancing barrier deflection preserving tangential velocity, realistic weight transfer & progressive braking, live surface-dependent grip/drag (`ASPHALT`, `PLAZA`, `DIRT`, `GRASS`, `BUMP`), third high-mount brake lamp + red glow sprites, reverse white LEDs, skid marks, and pooled dusty tire plumes.
+- **Layered Smooth Audio (`EngineAudio.js`)**: Dual cascaded low-pass filtered layered engine synthesis with gear-shift pop, asphalt tire screech, warm off-road gravel rumble, wind rush, and speed-breaker suspension thump.

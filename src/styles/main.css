@@ -249,6 +249,24 @@ body {
   color: var(--amber);
 }
 
+.surface-badge {
+  padding: 5px 9px;
+  border-radius: 8px;
+  background: var(--surface);
+  border: 1px solid var(--hairline);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--ink-muted);
+  backdrop-filter: blur(10px);
+}
+
+.surface-badge.offroad {
+  color: var(--amber);
+  border-color: rgba(245, 190, 25, 0.38);
+}
+
 .top-actions {
   display: flex;
   align-items: center;

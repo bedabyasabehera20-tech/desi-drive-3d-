@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { DEFAULT_PHYSICS_CONFIG } from '../physics/physicsConfig.js';
 import { PhysicsWorld } from '../physics/PhysicsWorld.js';
 import { RoadSpline } from '../world/RoadSpline.js';
+import { OpenWorldData } from '../world/OpenWorldData.js';
 import { WorldBuilder } from '../world/WorldBuilder.js';
 import { VehicleController } from '../vehicle/VehicleController.js';
 import { InputManager } from '../controls/InputManager.js';
@@ -12,8 +13,8 @@ import { SystemRegistry } from '../systems/SystemHooks.js';
 import { WORLD_CONFIG } from '../world/worldConfig.js';
 
 /**
- * Core game orchestrator connecting renderer, physics, world, vehicle,
- * input, cameras, Web Audio, HUD, and modular Phase 2+ system hooks.
+ * Core game orchestrator connecting renderer, physics, open-world heightmap data,
+ * vehicle, touch/keyboard input, 360° orbit camera, smooth audio, HUD, and system hooks.
  */
 export class GameEngine {
   constructor(canvas) {
@@ -22,7 +23,6 @@ export class GameEngine {
       window.matchMedia('(pointer: coarse)').matches ||
       /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
 
-    // 1. WebGLRenderer tuned for locked 60 FPS on Android Chrome
     this.renderer = new THREE.WebGLRenderer({
       canvas: this.canvas,
       antialias: true,
@@ -36,24 +36,26 @@ export class GameEngine {
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this._applyQuality('auto');
 
-    // 2. Scene & Camera
     this.scene = new THREE.Scene();
     this.camera = new THREE.PerspectiveCamera(
       62,
       window.innerWidth / Math.max(1, window.innerHeight),
       0.2,
-      1100
+      1250
     );
 
-    // 3. Modular Core Systems
+    // Modular Open-World Systems
     this.systems = new SystemRegistry();
     this.physicsWorld = new PhysicsWorld(DEFAULT_PHYSICS_CONFIG);
     this.roadSpline = new RoadSpline(WORLD_CONFIG.controlPoints);
+    this.openWorld = new OpenWorldData(this.roadSpline, WORLD_CONFIG);
+
     this.world = new WorldBuilder(
       this.scene,
       this.renderer,
       this.physicsWorld,
       this.roadSpline,
+      this.openWorld,
       this.isMobile
     );
     this.world.build();
@@ -62,12 +64,14 @@ export class GameEngine {
       this.physicsWorld,
       this.scene,
       this.roadSpline,
+      this.openWorld,
       WORLD_CONFIG,
       DEFAULT_PHYSICS_CONFIG
     );
 
     this.input = new InputManager();
-    this.camCtrl = new CameraController(this.camera, this.roadSpline);
+    this.camCtrl = new CameraController(this.camera, this.openWorld);
+    this.camCtrl.attachCanvas(this.canvas);
     this.audio = new EngineAudio();
 
     this.hud = new HUD(this.input, {
@@ -81,7 +85,6 @@ export class GameEngine {
     });
     this.hud.syncTuningUI(this.vehicle.physics.tuning);
 
-    // Wire keyboard shortcuts
     this.input.onToggleCamera = () => this._toggleCamera();
     this.input.onResetVehicle = () => this._resetVehicle();
     this.input.onToggleSteeringMode = () => {
@@ -93,18 +96,17 @@ export class GameEngine {
       this.hud.syncAudioUI(muted);
     };
 
-    // Context exposed to future Phase 2+ Weather / Traffic / Fuel systems
     this.systemContext = {
       scene: this.scene,
       physicsWorld: this.physicsWorld,
       roadSpline: this.roadSpline,
+      openWorld: this.openWorld,
       world: this.world,
       vehicle: this.vehicle,
       hud: this.hud,
       state: this.systems.state,
     };
 
-    // Lightweight read-only debug handle for testing
     window.__DESI_DRIVE__ = {
       getTelemetry: () => ({ ...this.vehicle.getTelemetry() }),
       getPosition: () => ({
@@ -113,6 +115,7 @@ export class GameEngine {
         z: +this.vehicle.getPosition().z.toFixed(2),
       }),
       getCameraMode: () => this.camCtrl.mode,
+      getOrbitState: () => this.camCtrl.getOrbitState(),
       getSteeringMode: () => this.input.steeringMode,
       getDrawCalls: () => this.renderer.info.render.calls,
       getTriangles: () => this.renderer.info.render.triangles,
@@ -128,7 +131,6 @@ export class GameEngine {
     window.addEventListener('resize', this._onResize);
     this._onResize();
 
-    // Prime camera and first sunlit shadow frame
     this.world.update(this.vehicle.getPosition());
     this.camCtrl.snap(this.vehicle);
   }
@@ -143,8 +145,6 @@ export class GameEngine {
     this.audio.unlock();
     this.camCtrl.setHeroMode(false);
     this.camCtrl.snap(this.vehicle);
-
-    // Optional fullscreen hint on Android Chrome on user gesture (fails gracefully if disallowed)
     if (this.isMobile && screen.orientation && screen.orientation.lock) {
       screen.orientation.lock('landscape').catch(() => {});
     }
@@ -201,40 +201,31 @@ export class GameEngine {
 
   _loop(now) {
     this._rafId = requestAnimationFrame(this._loop);
-
     const rawDt = (now - this._lastTime) * 0.001;
     this._lastTime = now;
     const dt = Math.min(rawDt, 0.08);
 
-    // 1. Sample unified touch/keyboard controls
     const inputState = this.drivingStarted
       ? this.input.sample(dt)
       : { throttle: 0, brake: 0, steer: 0, handbrake: false, directSteer: false };
 
-    // 2. Step fixed-timestep cannon-es physics (1/60s accumulator)
     this.physicsWorld.step(dt, (fixedDt) => {
       this.vehicle.stepPhysics(fixedDt, inputState, this.systems.state.weather);
     });
 
-    // 3. Update modular Phase 2+ hooks (Weather / Traffic / Fuel)
     this.systems.update(dt, this.systemContext);
-
-    // 4. Sync Three.js car body, suspension wheels, lights, skid marks & texel-snapped sun shadow
     this.vehicle.syncVisuals(dt, this.systems.state.weather);
     this.world.update(this.vehicle.getPosition());
-
-    // 5. Update active camera, Web Audio synth, and telemetry HUD
     this.camCtrl.update(dt, this.vehicle);
     this.audio.update(this.vehicle.getTelemetry());
     this.hud.update(this.vehicle.getTelemetry(), rawDt, now);
-
-    // 6. Render frame
     this.renderer.render(this.scene, this.camera);
   }
 
   dispose() {
     cancelAnimationFrame(this._rafId);
     window.removeEventListener('resize', this._onResize);
+    this.camCtrl.detachCanvas();
     this.input.dispose();
     this.renderer.dispose();
   }

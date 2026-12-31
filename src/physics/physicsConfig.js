@@ -1,22 +1,20 @@
 /**
- * Centralized tunable physics parameters for Desi Drive 3D.
- * Every value can be live-adjusted via the in-game Tuning Drawer without restarting.
+ * Centralized tunable physics parameters for Desi Drive 3D (Phase 2 Open World).
  */
 export const DEFAULT_PHYSICS_CONFIG = {
   gravity: -9.81,
   fixedTimeStep: 1 / 60,
   maxSubSteps: 3,
 
-  // Chassis geometry & mass (realistic compact sporty sedan / hatchback)
+  // Chassis geometry & mass (tuned for realistic dive, squat, roll & bounce)
   chassis: {
     mass: 1280,
     width: 1.84,
     height: 0.56,
     length: 4.28,
-    // Keep visual body tightly planted over the wheels (realistic sports sedan ride height)
     visualYOffset: -0.02,
-    linearDamping: 0.03,
-    angularDamping: 0.22,
+    linearDamping: 0.025,
+    angularDamping: 0.24,
   },
 
   // 4-wheel RaycastVehicle layout (car faces +Z, +X is left, -X is right)
@@ -27,52 +25,65 @@ export const DEFAULT_PHYSICS_CONFIG = {
     rearZ: -1.34,
     trackHalfWidth: 0.84,
     connectionY: -0.06,
-    // Tunable suspension (live sliders map straight to these)
-    suspensionStiffness: 42,
-    suspensionRestLength: 0.36,
-    dampingCompression: 3.1,
-    dampingRelaxation: 4.2,
-    maxSuspensionTravel: 0.28,
+    // Slightly supple suspension so pitch/squat/roll and speed-breaker bounce feel alive
+    suspensionStiffness: 35,
+    suspensionRestLength: 0.37,
+    dampingCompression: 2.5,
+    dampingRelaxation: 3.4,
+    maxSuspensionTravel: 0.32,
     maxSuspensionForce: 95000,
-    rollInfluence: 0.14,
-    // Base tire lateral grip (front & rear)
-    frontFrictionSlip: 3.15,
-    rearFrictionSlip: 2.95,
-    driftRearFrictionSlip: 1.25,
+    rollInfluence: 0.19,
+    // Progressive lateral grip (smooth controllable slide on DRIFT, never a 180° snap!)
+    frontFrictionSlip: 3.25,
+    rearFrictionSlip: 3.10,
+    driftRearFrictionSlip: 1.92,
     customSlidingRotationalSpeed: -30,
   },
 
-  // Anti-roll bar stiffness (N/m equivalent) to eliminate unnatural rolling/flipping
+  // Anti-roll bars balance realistic body lean against roll-over safety
   antiRoll: {
-    frontStiffness: 6200,
-    rearStiffness: 5100,
+    frontStiffness: 5100,
+    rearStiffness: 4100,
   },
 
   // Speed-sensitive steering (smooth exponential attenuation)
   steering: {
-    maxAngleLowSpeed: 0.50,    // ~28.6° at parking / hairpin speed
-    maxAngleHighSpeed: 0.14,   // ~8.0° at highway speed
-    speedFalloffKmh: 105,      // speed where curve approaches high-speed limit
-    steerRate: 4.8,            // input rise speed (rad-normalized/sec)
-    returnRate: 6.4,           // auto-center return speed
-    wheelModeRate: 14.0,       // direct feel for steering wheel drag
+    maxAngleLowSpeed: 0.50,
+    maxAngleHighSpeed: 0.15,
+    speedFalloffKmh: 105,
+    steerRate: 4.6,
+    returnRate: 6.2,
+    wheelModeRate: 14.0,
   },
 
-  // Drivetrain, braking, and handbrake drift
+  // Drivetrain, progressive braking, and controllable handbrake drift
   drivetrain: {
-    driveType: 'RWD_BIASED',   // 35% front / 65% rear AWD-sport feel (super fun & controllable!)
-    frontTorqueSplit: 0.35,
-    rearTorqueSplit: 0.65,
-    peakEngineForce: 6800,     // total peak wheel tractive force in 1st gear equivalent
-    reverseEngineForce: 3200,
-    maxBrakeForce: 92,         // RaycastVehicle brake per wheel (front gets 1.25x, rear 0.85x)
-    handbrakeForce: 130,       // Rear wheel lock force on handbrake
+    driveType: 'RWD_BIASED',
+    frontTorqueSplit: 0.36,
+    rearTorqueSplit: 0.64,
+    peakEngineForce: 6800,
+    reverseEngineForce: 3300,
+    maxBrakeForce: 54,         // Progressive ABS-balanced braking (never dead-stops instantaneously!)
+    brakeRampRate: 4.4,        // Brake builds smoothly over ~0.22s
+    handbrakeForce: 58,        // Allows rear wheels to rotate slightly for silky power-slides
+    driftBlendInRate: 3.6,     // Smooth drift entry (~0.28s)
+    driftBlendOutRate: 2.9,    // Smooth recovery out of drift (~0.34s)
+    driftYawDamping: 0.88,     // Gentle counter-damping prevents snap 180° spin-outs
     topSpeedKmh: 185,
-    reverseMaxKmh: 38,
-    aeroDragCoeff: 0.42,       // quadratic drag F = k * v^2
-    rollingResistance: 145,    // N constant when rolling
-    downforceCoeff: 2.1,       // N per (m/s)^2
-    engineBrakeForce: 210,     // gentle lift-off deceleration
+    reverseMaxKmh: 40,
+    aeroDragCoeff: 0.41,
+    rollingResistance: 140,
+    downforceCoeff: 2.2,
+    engineBrakeForce: 200,
+  },
+
+  // Surface-dependent grip & rolling drag modifiers
+  surfaces: {
+    asphalt: { grip: 1.0, drag: 140, bump: 0.0 },
+    plaza: { grip: 0.98, drag: 145, bump: 0.0 },
+    speed_breaker: { grip: 0.94, drag: 165, bump: 0.0 },
+    dirt: { grip: 0.76, drag: 280, bump: 1.0 },
+    grass: { grip: 0.62, drag: 420, bump: 1.5 },
   },
 
   // Automatic 5-speed gearbox + Reverse
@@ -80,25 +91,19 @@ export const DEFAULT_PHYSICS_CONFIG = {
     idleRpm: 850,
     redlineRpm: 6800,
     maxRpm: 7200,
-    upshiftRpm: 5950,
-    downshiftRpm: 2550,
-    shiftDuration: 0.22,       // brief torque cut during upshift
-    gearRatios: [0, 3.62, 2.28, 1.56, 1.16, 0.89], // index 1..5
+    shiftDuration: 0.22,
+    gearRatios: [0, 3.62, 2.28, 1.56, 1.16, 0.89],
     reverseRatio: 3.35,
     finalDrive: 3.85,
-    // Speed bands (km/h) for crisp predictable auto shifts on mobile
     upshiftSpeeds: [0, 34, 64, 98, 136, 999],
     downshiftSpeeds: [0, 0, 24, 50, 82, 118],
   },
 };
 
-/**
- * Runtime tuning parameter ranges exposed in the HUD Tuning Drawer.
- */
 export const TUNING_LIMITS = {
   suspensionStiffness: { min: 20, max: 75, step: 1, label: 'Suspension Stiffness' },
   dampingCompression: { min: 1.5, max: 6.5, step: 0.1, label: 'Damping' },
-  suspensionRestLength: { min: 0.22, max: 0.50, step: 0.01, label: 'Ride Height' },
+  suspensionRestLength: { min: 0.24, max: 0.50, step: 0.01, label: 'Ride Height' },
   maxAngleLowSpeed: { min: 0.32, max: 0.65, step: 0.01, label: 'Steering Angle' },
   gripMultiplier: { min: 0.60, max: 1.35, step: 0.05, label: 'Tire Grip' },
 };

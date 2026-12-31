@@ -34,11 +34,13 @@ export class PhysicsWorld {
       })
     );
 
-    // Guardrail contact: low friction so the car glances cleanly along rails instead of sticking
+    // Guardrail/obstacle contact: zero friction so the car scrapes & glances cleanly without dead-stopping
     this.world.addContactMaterial(
       new CANNON.ContactMaterial(this.materials.chassis, this.materials.barrier, {
-        friction: 0.08,
-        restitution: 0.16,
+        friction: 0.0,
+        restitution: 0.22,
+        contactEquationStiffness: 1e6,
+        contactEquationRelaxation: 4,
       })
     );
 

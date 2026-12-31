@@ -1,30 +1,48 @@
 /**
- * Single-source-of-truth configuration for the daytime NH-44 test highway loop.
- * Used by both visual Three.js builders and cannon-es static collision generators.
+ * Single-source-of-truth configuration for the Desi Drive 3D open-world valley.
+ * Powers visual terrain, CANNON.Heightfield, paved NH-44 loop, dirt village trails,
+ * Petrol Pump / Rest Plaza, cliff guardrails, and future Phase 3 Traffic/Fuel hooks.
  */
 export const WORLD_CONFIG = {
-  // Highway cross-section (meters)
-  roadWidth: 14.0,          // Total paved asphalt width (2 x 4.5m lanes + 2 x 2.5m shoulders)
-  laneOffset: 2.25,         // Center of each driving lane from centerline (used by Traffic hook)
+  // Continuous open-world heightmap dimensions (1.6 km x 1.6 km valley ringed by mountains)
+  terrain: {
+    centerX: 175,
+    centerZ: 50,
+    worldSize: 1600,
+    gridRes: 128,             // 128x128 quads => elementSize = 12.5m (fast mobile Heightfield + rich peaks!)
+    roadClearanceBuffer: 25,  // Guaranteed minimum flat/gentle clearance buffer from every road corridor
+    valleyHalfRadius: 340,    // Inside this basin, rolling meadows & gentle hills invite free off-roading
+    mountainStartRadius: 430, // Natural rocky ridges rise beyond this distance around the valley
+    mountainMaxHeight: 155,
+  },
+
+  // Main paved NH-44 loop cross-section (meters)
+  roadWidth: 14.0,            // 2 x 4.5m lanes + 2 x 2.5m shoulders
+  laneOffset: 2.25,
   shoulderWidth: 2.4,
-  barrierOffset: 7.45,      // Guardrail distance from centerline (just outside asphalt edge)
+  barrierOffset: 7.55,
   barrierHeight: 0.78,
 
   // Spline sampling resolution
-  roadSegments: 320,        // Smooth visual ribbon subdivisions
-  physicsSlabCount: 220,    // Overlapping thick oriented Box slabs for smooth hill transitions
-  physicsSlabDepth: 1.6,    // Thickness downward so high-speed wheels never tunnel
-  physicsSlabOverlap: 0.35, // Extra overlap along forward axis to seal concave seams
+  roadSegments: 320,
+  physicsSlabCount: 220,
+  physicsSlabDepth: 1.6,
+  physicsSlabOverlap: 0.35,
 
-  // Two smooth cosine-profile speed breakers placed on straight sections
+  // Guardrails ONLY on 2 scenic outer cliff/embankment curves — >85% of the highway is wide open!
+  cliffGuardrails: [
+    { uStart: 0.215, uEnd: 0.275, side: -1, label: 'North Crest Outer Embankment' },
+    { uStart: 0.745, uEnd: 0.805, side: -1, label: 'South Ridge Outer Embankment' },
+  ],
+
+  // 2 smooth cosine-profile speed breakers on main & back straights
   speedBreakers: [
     {
       name: 'Breaker 1 — Main Straight',
-      // Normalized position u in [0, 1) around closed loop
       u: 0.145,
-      length: 4.4,    // along driving direction (gentle, punchy realistic hump)
-      height: 0.17,   // peak height (m)
-      slices: 10,     // smooth physics ramp prisms along hump
+      length: 4.4,
+      height: 0.17,
+      slices: 10,
       warningAheadMeters: 42,
     },
     {
@@ -37,14 +55,13 @@ export const WORLD_CONFIG = {
     },
   ],
 
-  // Closed daytime highway loop control points (X, Y elevation, Z)
-  // Designed with two long straights, wide sweeping corners, and gentle rolling hills (< 5.5° grade)
+  // Closed paved NH-44 loop control points (X, Y elevation, Z)
   controlPoints: [
     [0, 0.0, 0],          // Start / Finish gantry straight (heading +Z)
-    [0, 0.0, 105],        // Flat straight approaching Speed Breaker 1
+    [0, 0.0, 105],        // Flat straight past Petrol Pump & approaching Breaker 1
     [0, 0.3, 220],        // Gentle rise entering north sweeping turn
     [35, 2.8, 325],
-    [130, 6.2, 375],      // North crest overlooking the valley
+    [130, 6.2, 375],      // North crest overlooking the valley & hills
     [245, 7.2, 360],
     [335, 4.6, 285],      // Smooth downhill sweep to east straight
     [360, 1.4, 175],
@@ -57,41 +74,109 @@ export const WORLD_CONFIG = {
     [0, 0.0, -105],       // Merging straight back into Start / Finish
   ],
 
-  // Spawn placement right before Start gantry facing +Z through the arch
+  // 3 branching dirt / village trails departing seamlessly from open highway exits
+  dirtTrails: [
+    {
+      name: 'West Meadow Trail',
+      width: 7.4,
+      points: [
+        [-4, 0.0, 108],
+        [-38, 0.6, 130],
+        [-95, 2.6, 118],
+        [-152, 4.5, 42],
+        [-145, 3.8, -58],
+        [-92, 1.8, -142],
+        [-30, 0.4, -155],
+        [4, 0.3, -158],
+      ],
+    },
+    {
+      name: 'North Hill Viewpoint Loop',
+      width: 6.8,
+      points: [
+        [120, 5.8, 370],
+        [135, 8.2, 425],
+        [185, 13.5, 468],
+        [248, 12.2, 445],
+        [268, 8.6, 392],
+        [248, 7.1, 358],
+      ],
+    },
+    {
+      name: 'East Village Orchard Road',
+      width: 7.2,
+      points: [
+        [348, 0.2, -52],
+        [398, 0.8, -32],
+        [458, 2.4, 24],
+        [478, 3.5, 112],
+        [442, 2.8, 198],
+        [388, 1.6, 224],
+        [356, 1.5, 212],
+      ],
+    },
+  ],
+
+  // Roadside Petrol Pump & Rest Plaza ("DESI FUEL · 24/7") off main straight (right/outer side = -X!)
+  // Wide open drive-in entry & exit apron connected directly to NH-44 highway
+  petrolPlaza: {
+    name: 'DESI FUEL • 24/7',
+    centerX: -30,
+    centerZ: 56,
+    elevation: 0.0,
+    halfWidth: 23,      // X extent: -53 .. -7 (flush right next to road shoulder at -7m!)
+    halfLength: 32,     // Z extent: +24 .. +88 (generous angled entry & exit ramps!)
+    fuelZone: {
+      centerX: -27,
+      centerZ: 56,
+      halfWidth: 10,
+      halfLength: 11,
+    },
+  },
+
+  // Stylized village huts along the East Village Orchard Road
+  villageHuts: [
+    { x: 472, z: -8, rot: 0.45, color: 0xe6cfa8 },
+    { x: 498, z: 46, rot: -0.2, color: 0xd9a074 },
+    { x: 504, z: 122, rot: 0.8, color: 0xe2d5be },
+    { x: 462, z: 222, rot: -0.6, color: 0xd49a6a },
+    { x: -176, z: 14, rot: 0.3, color: 0xe5d4b7 },
+  ],
+
+  // Spawn right before the Start/Finish gantry facing +Z straight past the Petrol Pump & Breaker 1
   spawn: {
     u: 0.982,
-    laneOffset: 2.25,     // Indian left-hand lane (-2.25 offset)
+    laneOffset: 2.25,
     elevationClearance: 0.82,
   },
 
-  // Scenery density (lightweight InstancedMesh)
+  // Scenery density (batched via InstancedMesh for locked 60 FPS on mobile)
   scenery: {
-    treeCount: 190,
-    pylonCount: 18,
-    hillCount: 28,
-    lampSpacingMeters: 48,
-    delineatorSpacingMeters: 16,
-    kmMarkerSpacingMeters: 150,
+    treeCount: 280,
+    rockCount: 150,
+    lampSpacingMeters: 62,
   },
 
-  // Daytime atmospheric palette (HSL-harmonized sunlit Indian plateau)
+  // Daytime atmospheric sunlit Indian valley palette with smooth mountain haze
   atmosphere: {
-    horizonColor: 0xdcebf7,
-    zenithColor: 0x4389d6,
-    fogColor: 0xd6e6f4,
-    fogNear: 120,
-    fogFar: 640,
-    sunDirection: [0.46, 0.62, 0.64],
-    sunColor: 0xfff3dc,
+    horizonColor: 0xd8e8f5,
+    zenithColor: 0x3b80cf,
+    fogColor: 0xd2e3f2,
+    fogNear: 185,
+    fogFar: 860,
+    sunDirection: [0.46, 0.58, 0.66],
+    sunColor: 0xfff2d8,
     hemiSkyColor: 0xaad2ff,
-    hemiGroundColor: 0x8f7e58,
+    hemiGroundColor: 0x867a52,
   },
 };
 
 export const SURFACE_TYPES = {
   ASPHALT: 'asphalt',
+  PLAZA: 'plaza',
+  DIRT: 'dirt',
+  GRASS: 'grass',
   SHOULDER: 'shoulder',
   SPEED_BREAKER: 'speed_breaker',
-  GRASS: 'grass',
   BARRIER: 'barrier',
 };

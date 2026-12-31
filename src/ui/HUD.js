@@ -57,10 +57,10 @@ export class HUD {
       <!-- Live-3D Splash Screen -->
       <section id="splash-overlay" class="splash-overlay" aria-label="Start screen">
         <div class="splash-card">
-          <p class="splash-eyebrow">NH-44 TEST LOOP • PHASE 1</p>
+          <p class="splash-eyebrow">OPEN WORLD VALLEY • NH-44 &amp; TRAILS</p>
           <h1 class="splash-title">DESI DRIVE <span>3D</span></h1>
           <p class="splash-sub">
-            Mobile-first 4-wheel RaycastVehicle simulator with tuned suspension, speed-sensitive steering &amp; automatic 5-speed transmission.
+            Drive freely across the highway loop, branching village dirt trails, Desi Fuel Plaza, and surrounding mountain hills with tuned 4-wheel RaycastVehicle physics.
           </p>
           <button id="btn-drive" class="btn-drive" type="button">
             <span>DRIVE</span>
@@ -69,7 +69,7 @@ export class HUD {
             </svg>
           </button>
           <p class="splash-hints">
-            Touch: Left steer • Right pedals &nbsp;|&nbsp; Keys: WASD / Arrows • Space drift • C cam • R reset
+            Drag screen: 360° orbit &nbsp;|&nbsp; Touch: Steer &amp; Pedals &nbsp;|&nbsp; Keys: WASD • Space drift • C cam • R reset
           </p>
         </div>
       </section>
@@ -91,6 +91,7 @@ export class HUD {
         <div class="top-left">
           <span class="brand-badge">DD<span class="accent">3D</span></span>
           <span id="fps-badge" class="fps-badge" title="Live frame rate">60 FPS</span>
+          <span id="surface-badge" class="surface-badge" title="Current road surface">ASPHALT</span>
         </div>
 
         <nav class="top-actions" aria-label="Vehicle and display controls">
@@ -252,6 +253,7 @@ export class HUD {
       steerLabel: document.getElementById('steer-label'),
       camLabel: document.getElementById('cam-label'),
       fpsBadge: document.getElementById('fps-badge'),
+      surfaceBadge: document.getElementById('surface-badge'),
       speedNum: document.getElementById('hud-speed'),
       speedArc: document.getElementById('speed-arc-fill'),
       gearVal: document.getElementById('hud-gear'),
@@ -506,9 +508,18 @@ export class HUD {
       this.el.cluster.classList.toggle('redline', lit >= 18);
     }
 
-    // 4. Micro status lamps
+    // 4. Micro status lamps + surface badge
     this.el.lampDrift.classList.toggle('on', telemetry.isDrifting || telemetry.handbrake);
     this.el.lampBrk.classList.toggle('on', telemetry.isBraking);
+    if (telemetry.surface !== this._lastSurface) {
+      this._lastSurface = telemetry.surface;
+      const label =
+        telemetry.surface === 'speed_breaker'
+          ? 'BUMP'
+          : (telemetry.surface || 'asphalt').toUpperCase();
+      this.el.surfaceBadge.textContent = label;
+      this.el.surfaceBadge.classList.toggle('offroad', !!telemetry.isOffRoad);
+    }
 
     // 5. Rotating touch steering wheel animation
     if (this.input.steeringMode === 'wheel') {

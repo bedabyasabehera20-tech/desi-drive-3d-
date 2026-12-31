@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { DEFAULT_PHYSICS_CONFIG } from '../physics/physicsConfig.js';
+import { createDustParticleTexture } from '../world/textures.js';
 
 /**
  * Procedural 3D sporty compact fastback sedan ("Desi GT") crafted for low draw calls
@@ -167,14 +168,14 @@ export class VehicleMesh {
     this.bodyGroup.add(skirt);
 
     // 4. Flush body-hugging dark wheel-well arch liners (aligned along X wheel axle!)
-    const wellGeo = new THREE.CylinderGeometry(0.42, 0.42, 0.24, 16, 1, false, 0, Math.PI);
+    const wellGeo = new THREE.CylinderGeometry(0.38, 0.38, 0.25, 16, 1, false, 0, Math.PI);
     // Cylinder axis = Y -> rotateZ(Math.PI/2) puts axis along X, open arc curves UP (+Y) over tire!
     wellGeo.rotateZ(Math.PI / 2);
     const wellCoords = [
-      [0.82, -0.05, 1.38],
-      [-0.82, -0.05, 1.38],
-      [0.82, -0.05, -1.34],
-      [-0.82, -0.05, -1.34],
+      [0.82, -0.22, 1.38],
+      [-0.82, -0.22, 1.38],
+      [0.82, -0.22, -1.34],
+      [-0.82, -0.22, -1.34],
     ];
     for (const [x, y, z] of wellCoords) {
       const well = new THREE.Mesh(wellGeo, this.materials.trim);
@@ -306,6 +307,40 @@ export class VehicleMesh {
     );
     tailBar.position.set(0, 0.24, -2.19);
     this.bodyGroup.add(tailBar);
+
+    // Center high-mount stop lamp (third brake light bar under spoiler!)
+    const thirdBrake = new THREE.Mesh(
+      new THREE.BoxGeometry(0.62, 0.032, 0.06),
+      this.materials.taillight
+    );
+    thirdBrake.position.set(0, 0.44, -2.16);
+    this.bodyGroup.add(thirdBrake);
+
+    // Subtle soft red emissive glow sprites on rear tail lamps when braking
+    const glowCanvas = document.createElement('canvas');
+    glowCanvas.width = 64;
+    glowCanvas.height = 64;
+    const gctx = glowCanvas.getContext('2d');
+    const gg = gctx.createRadialGradient(32, 32, 2, 32, 32, 30);
+    gg.addColorStop(0, 'rgba(255, 38, 28, 0.85)');
+    gg.addColorStop(0.5, 'rgba(255, 20, 12, 0.28)');
+    gg.addColorStop(1, 'rgba(255, 10, 10, 0)');
+    gctx.fillStyle = gg;
+    gctx.fillRect(0, 0, 64, 64);
+    const glowMat = new THREE.SpriteMaterial({
+      map: new THREE.CanvasTexture(glowCanvas),
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      opacity: 0,
+    });
+    this.brakeGlowMat = glowMat;
+    for (const side of [-0.62, 0.62]) {
+      const sprite = new THREE.Sprite(glowMat);
+      sprite.position.set(side, 0.24, -2.28);
+      sprite.scale.set(0.95, 0.55, 1);
+      this.bodyGroup.add(sprite);
+    }
 
     for (const side of [-1, 1]) {
       const rev = new THREE.Mesh(
@@ -464,6 +499,35 @@ export class VehicleMesh {
     this._dummyQuat = new THREE.Quaternion();
     this._dummyPos = new THREE.Vector3();
     this._dummyScale = new THREE.Vector3(1, 1, 1);
+
+    // Lightweight pooled dusty tire particles (off-road dirt/grass plumes + subtle drift smoke)
+    this.dustMax = 56;
+    this.dustCursor = 0;
+    this.dustTimer = 0;
+    this.dustGeo = new THREE.PlaneGeometry(1.0, 1.0);
+    this.dustMat = new THREE.MeshBasicMaterial({
+      map: createDustParticleTexture(),
+      transparent: true,
+      opacity: 0.55,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    this.dustMesh = new THREE.InstancedMesh(this.dustGeo, this.dustMat, this.dustMax);
+    this.dustMesh.frustumCulled = false;
+    this.dustMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.dustPool = [];
+    const white = new THREE.Color(0xcab28c);
+    for (let i = 0; i < this.dustMax; i++) {
+      this.dustMesh.setMatrixAt(i, zeroMat);
+      this.dustMesh.setColorAt(i, white);
+      this.dustPool.push({ active: false, life: 0, maxLife: 0.65, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, size: 0.5 });
+    }
+    this.dustMesh.instanceMatrix.needsUpdate = true;
+    if (this.dustMesh.instanceColor) this.dustMesh.instanceColor.needsUpdate = true;
+    this.scene.add(this.dustMesh);
+    this._dustColorDirt = new THREE.Color(0xc8ab7e);
+    this._dustColorGrass = new THREE.Color(0xa6a56e);
+    this._dustColorSmoke = new THREE.Color(0xe6e8eb);
   }
 
   sync(vehiclePhysics, dt, headlightsOn = false) {
@@ -478,8 +542,13 @@ export class VehicleMesh {
 
     const tel = vehiclePhysics.telemetry;
 
-    this.materials.taillight.emissiveIntensity = tel.isBraking ? 2.9 : headlightsOn ? 1.2 : 0.5;
-    this.materials.reverseLight.emissiveIntensity = tel.isReversing ? 2.2 : 0.0;
+    // Vivid reactive brake lamps (tail bar + CHMSL + soft red glow) & reverse white LEDs
+    const brakeActive = tel.isBraking;
+    this.materials.taillight.emissiveIntensity = brakeActive ? 4.2 : headlightsOn ? 1.2 : 0.45;
+    if (this.brakeGlowMat) {
+      this.brakeGlowMat.opacity = brakeActive ? 0.65 : 0.0;
+    }
+    this.materials.reverseLight.emissiveIntensity = tel.isReversing ? 3.0 : 0.0;
     this.materials.headlight.emissiveIntensity = headlightsOn ? 2.8 : 0.6;
 
     const v = vehiclePhysics.vehicle;
@@ -507,20 +576,82 @@ export class VehicleMesh {
       this.contactShadow.visible = false;
     }
 
+    // Tire skid marks during drifting OR hard braking on asphalt/plaza/dirt
+    const hardBrake = tel.isBraking && tel.brakeBlend > 0.6 && tel.speedKmh > 22;
     this._skidTimer += dt;
-    if ((tel.isDrifting || (tel.handbrake && tel.speedKmh > 12)) && this._skidTimer >= 0.032) {
+    if ((tel.isDrifting || hardBrake || (tel.handbrake && tel.speedKmh > 12)) && this._skidTimer >= 0.032) {
       this._skidTimer = 0;
       for (const idx of [2, 3]) {
         const w = v.wheelInfos[idx];
         if (!w.isInContact) continue;
         const hp = w.raycastResult.hitPointWorld;
-        this._dummyPos.set(hp.x, hp.y + 0.04, hp.z);
+        this._dummyPos.set(hp.x, hp.y + 0.045, hp.z);
         this._dummyQuat.copy(this.root.quaternion);
         this._dummyMatrix.compose(this._dummyPos, this._dummyQuat, this._dummyScale);
         this.skidMesh.setMatrixAt(this.skidIndex, this._dummyMatrix);
         this.skidIndex = (this.skidIndex + 1) % this.skidMax;
       }
       this.skidMesh.instanceMatrix.needsUpdate = true;
+    }
+
+    // Emit & animate dusty off-road tire plumes (and light white tire smoke on asphalt drifts)
+    this.dustTimer += dt;
+    const emitDust = tel.isOffRoad && tel.speedKmh > 10;
+    const emitSmoke = !tel.isOffRoad && (tel.isDrifting || (hardBrake && tel.speedKmh > 40));
+    if ((emitDust || emitSmoke) && this.dustTimer >= 0.045) {
+      this.dustTimer = 0;
+      const col = emitSmoke
+        ? this._dustColorSmoke
+        : tel.surface === 'grass'
+          ? this._dustColorGrass
+          : this._dustColorDirt;
+      for (const idx of [2, 3]) {
+        const w = v.wheelInfos[idx];
+        if (!w.isInContact) continue;
+        const hp = w.raycastResult.hitPointWorld;
+        const p = this.dustPool[this.dustCursor];
+        p.active = true;
+        p.life = 0;
+        p.maxLife = emitSmoke ? 0.52 : 0.72;
+        p.x = hp.x + (Math.random() - 0.5) * 0.25;
+        p.y = hp.y + 0.22;
+        p.z = hp.z + (Math.random() - 0.5) * 0.25;
+        p.vx = (Math.random() - 0.5) * 1.1;
+        p.vy = 0.8 + Math.random() * 0.9;
+        p.vz = (Math.random() - 0.5) * 1.1;
+        p.size = emitSmoke ? 0.55 : 0.72 + Math.min(0.6, tel.speedKmh * 0.008);
+        this.dustMesh.setColorAt(this.dustCursor, col);
+        this.dustCursor = (this.dustCursor + 1) % this.dustMax;
+      }
+      if (this.dustMesh.instanceColor) this.dustMesh.instanceColor.needsUpdate = true;
+    }
+
+    let dustDirty = false;
+    for (let i = 0; i < this.dustMax; i++) {
+      const p = this.dustPool[i];
+      if (!p.active) continue;
+      dustDirty = true;
+      p.life += dt;
+      if (p.life >= p.maxLife) {
+        p.active = false;
+        this._dummyMatrix.makeScale(0, 0, 0);
+        this.dustMesh.setMatrixAt(i, this._dummyMatrix);
+        continue;
+      }
+      const t = p.life / p.maxLife;
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.z += p.vz * dt;
+      const sc = p.size * (0.65 + t * 1.5) * (1.0 - t * 0.55);
+      this._dummyPos.set(p.x, p.y, p.z);
+      this._dummyQuat.copy(this.root.quaternion);
+      this._dummyScale.set(sc, sc, sc);
+      this._dummyMatrix.compose(this._dummyPos, this._dummyQuat, this._dummyScale);
+      this.dustMesh.setMatrixAt(i, this._dummyMatrix);
+    }
+    this._dummyScale.set(1, 1, 1);
+    if (dustDirty) {
+      this.dustMesh.instanceMatrix.needsUpdate = true;
     }
   }
 
@@ -530,5 +661,10 @@ export class VehicleMesh {
       this.skidMesh.setMatrixAt(i, zeroMat);
     }
     this.skidMesh.instanceMatrix.needsUpdate = true;
+    for (let i = 0; i < this.dustMax; i++) {
+      this.dustPool[i].active = false;
+      this.dustMesh.setMatrixAt(i, zeroMat);
+    }
+    this.dustMesh.instanceMatrix.needsUpdate = true;
   }
 }
