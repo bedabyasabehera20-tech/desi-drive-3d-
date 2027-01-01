@@ -78,6 +78,19 @@ export function buildSharedArchMaterials(maxAniso = 4) {
   };
 }
 
+function addLocalStaticBox(physicsWorld, origin, rotY, lx, ly, lz, hx, hy, hz) {
+  if (!physicsWorld) return;
+  const quat = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), rotY);
+  const offset = new THREE.Vector3(lx, ly, lz).applyQuaternion(quat);
+  physicsWorld.addStaticBox({
+    position: { x: origin.x + offset.x, y: origin.y + offset.y, z: origin.z + offset.z },
+    quaternion: quat,
+    halfExtents: { x: hx, y: hy, z: hz },
+    material: 'barrier',
+    surface: SURFACE_TYPES.BARRIER,
+  });
+}
+
 /**
  * Detailed roadside Village Shop or Traditional House (pillars, arch, framed emissive windows,
  * balcony, compound wall, sloped terracotta tiled roof, striped awning, signboard, water tank).
@@ -116,6 +129,7 @@ export function buildDetailedBuilding(cfg, sharedMats, registerEmissive, physics
     const cap = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.18, 0.56), sharedMats.concrete);
     cap.position.set(px, 3.92, 2.85);
     group.add(cap);
+    addLocalStaticBox(physicsWorld, cfg, cfg.rot, px, 2.0, 2.85, 0.3, 2.0, 0.3);
   }
 
   // Decorative arched portal frame above veranda entrance
@@ -212,7 +226,7 @@ export function buildDetailedBuilding(cfg, sharedMats, registerEmissive, physics
     group.add(tank);
   }
 
-  // Low perimeter compound walls with wide open front entrance
+  // Low perimeter compound walls with wide open front entrance + static colliders
   for (const side of [-1, 1]) {
     const wing = new THREE.Mesh(new THREE.BoxGeometry(3.2, 1.15, 0.34), wallMat);
     wing.position.set(side * 3.8, 0.575, 5.1);
@@ -220,19 +234,13 @@ export function buildDetailedBuilding(cfg, sharedMats, registerEmissive, physics
     const gatePillar = new THREE.Mesh(new THREE.BoxGeometry(0.55, 1.55, 0.55), sharedMats.concrete);
     gatePillar.position.set(side * 2.1, 0.775, 5.1);
     group.add(gatePillar);
+
+    addLocalStaticBox(physicsWorld, cfg, cfg.rot, side * 3.8, 0.62, 5.1, 1.66, 0.65, 0.24);
+    addLocalStaticBox(physicsWorld, cfg, cfg.rot, side * 2.1, 0.85, 5.1, 0.34, 0.85, 0.34);
   }
 
-  // Glancing low-friction collider covering building mass
-  if (physicsWorld) {
-    const quat = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), cfg.rot);
-    physicsWorld.addStaticBox({
-      position: { x: cfg.x, y: cfg.y + h * 0.5, z: cfg.z },
-      quaternion: quat,
-      halfExtents: { x: 4.5, y: h * 0.6, z: 3.4 },
-      material: 'barrier',
-      surface: SURFACE_TYPES.BARRIER,
-    });
-  }
+  // Glancing low-friction collider covering aligned main building mass
+  addLocalStaticBox(physicsWorld, cfg, cfg.rot, 0, 0.55 + h * 0.5, -0.5, 4.18, h * 0.5 + 0.55, 2.98);
 
   group.position.set(cfg.x, cfg.y, cfg.z);
   group.rotation.y = cfg.rot;
@@ -391,9 +399,9 @@ export function buildDetailedPetrolPlaza(p, sharedMats, registerEmissive, addGlo
     }
 
     physicsWorld.addStaticBox({
-      position: { x: p.centerX + 2.5, y: p.elevation + 1.1, z: p.centerZ + iz },
+      position: { x: p.centerX + 2.5, y: p.elevation + 2.7, z: p.centerZ + iz },
       quaternion: { x: 0, y: 0, z: 0, w: 1 },
-      halfExtents: { x: 0.95, y: 1.1, z: 2.8 },
+      halfExtents: { x: 1.05, y: 2.7, z: 3.15 },
       material: 'barrier',
       surface: SURFACE_TYPES.BARRIER,
     });
@@ -415,6 +423,14 @@ export function buildDetailedPetrolPlaza(p, sharedMats, registerEmissive, addGlo
   const totemSign = new THREE.Mesh(new THREE.BoxGeometry(2.8, 4.2, 0.46), totemMat);
   totemSign.position.set(19.5, 6.2, -28);
   group.add(totemSign);
+
+  physicsWorld.addStaticBox({
+    position: { x: p.centerX + 19.5, y: p.elevation + 4.1, z: p.centerZ - 28 },
+    quaternion: { x: 0, y: 0, z: 0, w: 1 },
+    halfExtents: { x: 0.55, y: 4.1, z: 0.45 },
+    material: 'barrier',
+    surface: SURFACE_TYPES.BARRIER,
+  });
 
   // 5. Roadside Highway Dhaba with Veranda Pillars, Roof, Signboard & Outdoor Dining Tables/Chairs!
   const dhaba = new THREE.Group();
@@ -442,6 +458,13 @@ export function buildDetailedPetrolPlaza(p, sharedMats, registerEmissive, addGlo
     col.position.set(7.6, 1.8, pz);
     col.castShadow = true;
     dhaba.add(col);
+    physicsWorld.addStaticBox({
+      position: { x: p.centerX - 16.5 + 7.6, y: p.elevation + 1.8, z: p.centerZ + pz },
+      quaternion: { x: 0, y: 0, z: 0, w: 1 },
+      halfExtents: { x: 0.3, y: 1.8, z: 0.3 },
+      material: 'barrier',
+      surface: SURFACE_TYPES.BARRIER,
+    });
   }
   const dWin = new THREE.Mesh(new THREE.BoxGeometry(0.2, 1.9, 13.5), sharedMats.warmWindow);
   dWin.position.set(4.65, 1.95, 0);
@@ -471,6 +494,13 @@ export function buildDetailedPetrolPlaza(p, sharedMats, registerEmissive, addGlo
       seat.position.set(6.4, 0.45, tz + cz);
       dhaba.add(seat);
     }
+    physicsWorld.addStaticBox({
+      position: { x: p.centerX - 16.5 + 6.4, y: p.elevation + 0.48, z: p.centerZ + tz },
+      quaternion: { x: 0, y: 0, z: 0, w: 1 },
+      halfExtents: { x: 0.72, y: 0.48, z: 0.72 },
+      material: 'barrier',
+      surface: SURFACE_TYPES.BARRIER,
+    });
   }
   group.add(dhaba);
 
@@ -576,8 +606,8 @@ export function buildLakeBridge(b, openWorld, sharedMats, physicsWorld) {
 }
 
 /**
- * Creates a single merged multi-branch trunk BufferGeometry (main trunk splitting into 3 angled limbs).
- * Used directly by InstancedMesh for realistic non-lollipop trees at zero extra draw calls!
+ * Creates a single merged multi-branch trunk BufferGeometry (main trunk splitting into 4 limbs)
+ * WITH cylindrical UV coordinates so fissured bark PBR albedo & normal maps wrap naturally!
  */
 export function createMultiBranchTrunkGeometry() {
   const parts = [];
@@ -585,17 +615,26 @@ export function createMultiBranchTrunkGeometry() {
     parts.push(geo.index ? geo.toNonIndexed() : geo);
   };
 
-  const main = new THREE.CylinderGeometry(0.18, 0.38, 3.4, 7);
-  main.translate(0, 1.7, 0);
+  const main = new THREE.CylinderGeometry(0.16, 0.36, 3.6, 8);
+  main.translate(0, 1.8, 0);
+  // Tile bark vertically twice along main trunk
+  const mUv = main.attributes.uv;
+  for (let i = 0; i < mUv.count; i++) mUv.setXY(i, mUv.getX(i) * 1.5, mUv.getY(i) * 1.6);
   pushGeo(main);
 
+  // Subtle flared root buttresses at ground level
+  const roots = new THREE.CylinderGeometry(0.32, 0.56, 0.72, 7);
+  roots.translate(0, 0.30, 0);
+  pushGeo(roots);
+
   const branches = [
-    { rotZ: 0.52, rotY: 0.2, x: 0.48, y: 3.35, z: 0.1, h: 2.1 },
-    { rotZ: -0.46, rotY: 2.1, x: -0.35, y: 3.25, z: 0.4, h: 1.9 },
-    { rotZ: 0.44, rotY: -2.0, x: -0.15, y: 3.55, z: -0.45, h: 1.8 },
+    { rotZ: 0.54, rotY: 0.15, x: 0.56, y: 3.45, z: 0.12, h: 2.35 },
+    { rotZ: -0.48, rotY: 1.95, x: -0.42, y: 3.35, z: 0.44, h: 2.15 },
+    { rotZ: 0.46, rotY: -1.85, x: -0.22, y: 3.60, z: -0.48, h: 2.05 },
+    { rotZ: -0.28, rotY: -0.55, x: 0.12, y: 3.95, z: 0.08, h: 1.95 },
   ];
   for (const br of branches) {
-    const g = new THREE.CylinderGeometry(0.08, 0.17, br.h, 6);
+    const g = new THREE.CylinderGeometry(0.065, 0.15, br.h, 6);
     g.rotateZ(br.rotZ);
     g.rotateY(br.rotY);
     g.translate(br.x, br.y, br.z);
@@ -606,15 +645,153 @@ export function createMultiBranchTrunkGeometry() {
   for (const g of parts) totalVerts += g.attributes.position.count;
   const pos = new Float32Array(totalVerts * 3);
   const norm = new Float32Array(totalVerts * 3);
-  let off = 0;
+  const uv = new Float32Array(totalVerts * 2);
+  let off3 = 0;
+  let off2 = 0;
   for (const g of parts) {
-    pos.set(g.attributes.position.array, off);
-    norm.set(g.attributes.normal.array, off);
-    off += g.attributes.position.array.length;
+    pos.set(g.attributes.position.array, off3);
+    norm.set(g.attributes.normal.array, off3);
+    uv.set(g.attributes.uv.array, off2);
+    off3 += g.attributes.position.array.length;
+    off2 += g.attributes.uv.array.length;
     g.dispose();
   }
   const merged = new THREE.BufferGeometry();
   merged.setAttribute('position', new THREE.BufferAttribute(pos, 3));
   merged.setAttribute('normal', new THREE.BufferAttribute(norm, 3));
+  merged.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
   return merged;
+}
+
+function mergeNonIndexedParts(parts) {
+  let totalVerts = 0;
+  for (const g of parts) totalVerts += g.attributes.position.count;
+  const pos = new Float32Array(totalVerts * 3);
+  const norm = new Float32Array(totalVerts * 3);
+  const uv = new Float32Array(totalVerts * 2);
+  let off3 = 0;
+  let off2 = 0;
+  for (const g of parts) {
+    pos.set(g.attributes.position.array, off3);
+    norm.set(g.attributes.normal.array, off3);
+    uv.set(g.attributes.uv.array, off2);
+    off3 += g.attributes.position.array.length;
+    off2 += g.attributes.uv.array.length;
+    g.dispose();
+  }
+  const merged = new THREE.BufferGeometry();
+  merged.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  merged.setAttribute('normal', new THREE.BufferAttribute(norm, 3));
+  merged.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+  return merged;
+}
+
+/**
+ * Builds a single organic tree crown geometry composed of 16 angled, gently cupped
+ * alpha-cutout leaf-card planes arranged around the branch tips (ZERO blob dodecahedrons!).
+ * Uses radial upward-biased normals so sunlit shading wraps smoothly around the whole canopy.
+ */
+export function createLeafCrownGeometry() {
+  const parts = [];
+  const makeCard = (cx, cy, cz, size, rotX, rotY, rotZ) => {
+    const plane = new THREE.PlaneGeometry(size, size, 2, 2);
+    // Subtle organic dish curvature so leaf clusters catch golden sunlight from every angle
+    const p = plane.attributes.position;
+    for (let i = 0; i < p.count; i++) {
+      const lx = p.getX(i);
+      const ly = p.getY(i);
+      const bend = -0.18 * (lx * lx + ly * ly) / Math.max(0.1, size * 0.5);
+      p.setZ(i, bend);
+    }
+    plane.rotateX(rotX);
+    plane.rotateY(rotY);
+    plane.rotateZ(rotZ);
+    plane.translate(cx, cy, cz);
+
+    // Blend outward/upward hemispherical normal for natural soft foliage lighting (no flat card seams!)
+    const n = plane.attributes.normal;
+    const v = new THREE.Vector3();
+    const crownCenter = new THREE.Vector3(0, 4.35, 0);
+    for (let i = 0; i < p.count; i++) {
+      v.set(p.getX(i), p.getY(i) + 0.65, p.getZ(i)).sub(crownCenter).normalize();
+      n.setXYZ(i, v.x, Math.max(0.28, v.y), v.z);
+    }
+    n.needsUpdate = true;
+    parts.push(plane.toNonIndexed());
+    plane.dispose();
+  };
+
+  // Lower skirt branch clusters (wider lush silhouette)
+  const ring = [
+    [1.45, 3.85, 0.28, 3.55, -0.35, 0.4, 0.2],
+    [-1.35, 3.95, 0.68, 3.45, 0.32, 1.5, -0.18],
+    [-0.48, 3.8, -1.42, 3.5, -0.28, 2.6, 0.22],
+    [1.02, 4.15, -1.12, 3.35, 0.36, -0.9, -0.15],
+    [-1.02, 4.2, -0.58, 3.35, -0.4, 0.9, 0.12],
+    [0.38, 4.1, 1.46, 3.4, 0.28, -0.2, 0.18],
+  ];
+  for (const args of ring) makeCard(...args);
+
+  // Mid canopy cross-layered volume cards
+  const mid = [
+    [1.02, 4.95, 0.52, 3.4, -0.62, 0.7, 0.25],
+    [-0.92, 5.1, 0.68, 3.35, 0.58, 2.1, -0.2],
+    [-0.28, 4.88, -1.02, 3.45, -0.55, -1.3, 0.15],
+    [0.68, 5.2, -0.68, 3.25, 0.6, 3.0, -0.22],
+    [0.05, 4.78, 0.08, 3.85, -0.25, 1.15, 0.08],
+    [-0.08, 4.85, -0.05, 3.75, 0.22, -0.45, -0.12],
+  ];
+  for (const args of mid) makeCard(...args);
+
+  // Upper airy crown cap cards
+  const top = [
+    [0.25, 5.9, 0.15, 3.2, -1.08, 0.3, 0.15],
+    [-0.35, 5.8, -0.22, 3.1, -0.96, 2.15, -0.18],
+    [0.05, 6.32, 0.02, 2.75, -0.52, 1.1, 0.1],
+    [-0.12, 6.24, 0.18, 2.65, 0.5, -1.2, -0.14],
+  ];
+  for (const args of top) makeCard(...args);
+
+  return mergeNonIndexedParts(parts);
+}
+
+/**
+ * Crossed curved shrub cards (replaces blocky dodecahedron bushes!).
+ */
+export function createBushClusterGeometry() {
+  const parts = [];
+  const angles = [0, 0.95, 1.95, 2.8];
+  for (let i = 0; i < angles.length; i++) {
+    const plane = new THREE.PlaneGeometry(1.75, 1.25, 1, 1);
+    plane.translate(0, 0.56, 0);
+    plane.rotateX(i % 2 === 0 ? -0.16 : 0.18);
+    plane.rotateY(angles[i]);
+    const n = plane.attributes.normal;
+    for (let k = 0; k < n.count; k++) n.setXYZ(k, Math.sin(angles[i]) * 0.25, 0.92, Math.cos(angles[i]) * 0.25);
+    parts.push(plane.toNonIndexed());
+    plane.dispose();
+  }
+  const cap = new THREE.PlaneGeometry(1.45, 1.45, 1, 1);
+  cap.rotateX(-Math.PI / 2 + 0.12);
+  cap.translate(0, 0.72, 0);
+  parts.push(cap.toNonIndexed());
+  cap.dispose();
+  return mergeNonIndexedParts(parts);
+}
+
+/**
+ * Crossed 3-plane meadow grass blade tuft geometry (replaces ConeGeometry tufts!).
+ */
+export function createGrassTuftGeometry() {
+  const parts = [];
+  for (let i = 0; i < 3; i++) {
+    const plane = new THREE.PlaneGeometry(0.95, 0.85, 1, 1);
+    plane.translate(0, 0.39, 0);
+    plane.rotateY((i * Math.PI) / 3);
+    const n = plane.attributes.normal;
+    for (let k = 0; k < n.count; k++) n.setXYZ(k, 0, 1, 0);
+    parts.push(plane.toNonIndexed());
+    plane.dispose();
+  }
+  return mergeNonIndexedParts(parts);
 }

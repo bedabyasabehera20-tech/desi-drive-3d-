@@ -11,9 +11,10 @@ import { DEFAULT_PHYSICS_CONFIG } from '../physics/physicsConfig.js';
  *  - Progressive controllable handbrake drift + glancing wall-scrape momentum preservation
  */
 export class VehiclePhysics {
-  constructor(physicsWorld, config = DEFAULT_PHYSICS_CONFIG, openWorldData = null) {
+  constructor(physicsWorld, config = DEFAULT_PHYSICS_CONFIG, openWorldData = null, roadSpline = null) {
     this.physicsWorld = physicsWorld;
     this.openWorld = openWorldData;
+    this.roadSpline = roadSpline;
     this.config = structuredClone(config);
     this.tuning = {
       suspensionStiffness: this.config.wheels.suspensionStiffness,
@@ -198,24 +199,52 @@ export class VehiclePhysics {
       this.vehicle.applyEngineForce(0, i);
       this.vehicle.setBrake(0, i);
       this.vehicle.setSteeringValue(0, i);
+      const w = this.vehicle.wheelInfos[i];
+      w.deltaRotation = 0;
+      w.skidInfo = 1;
+      w.sliding = false;
       this._prevSuspComp[i] = 0;
     }
+    this.chassisBody.wakeUp();
     this.vehicle.updateVehicle(this.config.fixedTimeStep);
   }
 
   /**
-   * Flip & recover the car upright right where it is (keeps player's exploration spot!).
+   * FIX / Recovery button:
+   *  - Lifts car +1.5m upward, resets quaternion completely flat/upright, zeroes all velocities.
+   *  - If stuck, flipped, or trapped off-road / on a road shoulder edge, nudges cleanly onto nearest road center!
    */
-  flipUpright() {
+  flipUpright(forceNearestRoad = false) {
     const body = this.chassisBody;
     body.quaternion.vmult(this._localForward, this._forwardWorld);
-    const yaw = Math.atan2(this._forwardWorld.x, this._forwardWorld.z);
+    const totalSpeedMs = Math.hypot(body.velocity.x, body.velocity.y, body.velocity.z);
+    const nearest = this.roadSpline
+      ? this.roadSpline.findNearest(body.position.x, body.position.z)
+      : null;
+    const roadDist = nearest ? nearest.distance : 0;
+    const nearEdgeOrOffRoad = roadDist > 6.2;
+    const isTrapped =
+      forceNearestRoad ||
+      this.isFlipped ||
+      this.stuckTimer > 0.3 ||
+      (totalSpeedMs < 1.8 && nearEdgeOrOffRoad);
+
     const q = new CANNON.Quaternion();
+    if (isTrapped && nearest) {
+      const f = nearest.sample;
+      const yaw = Math.atan2(f.forward.x, f.forward.z);
+      q.setFromAxisAngle(new CANNON.Vec3(0, 1, 0), yaw);
+      this.setTransform({ x: f.position.x, y: f.position.y + 1.5, z: f.position.z }, q);
+      return;
+    }
+
+    const yaw = Math.atan2(this._forwardWorld.x, this._forwardWorld.z);
     q.setFromAxisAngle(new CANNON.Vec3(0, 1, 0), yaw);
     const groundY = this.openWorld
       ? this.openWorld.getDrivableHeight(body.position.x, body.position.z)
       : body.position.y;
-    const targetY = Math.max(body.position.y + 0.85, groundY + 1.05);
+    const baseY = Math.max(body.position.y, groundY);
+    const targetY = Math.min(groundY + 2.8, baseY + 1.5);
     this.setTransform({ x: body.position.x, y: targetY, z: body.position.z }, q);
   }
 

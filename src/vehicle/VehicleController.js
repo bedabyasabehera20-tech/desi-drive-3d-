@@ -4,7 +4,7 @@ import { DEFAULT_PHYSICS_CONFIG } from '../physics/physicsConfig.js';
 
 export class VehicleController {
   constructor(physicsWorld, scene, roadSpline, openWorldData, worldConfig, config = DEFAULT_PHYSICS_CONFIG) {
-    this.physics = new VehiclePhysics(physicsWorld, config, openWorldData);
+    this.physics = new VehiclePhysics(physicsWorld, config, openWorldData, roadSpline);
     this.mesh = new VehicleMesh(scene, config);
     this.roadSpline = roadSpline;
     this.openWorld = openWorldData;

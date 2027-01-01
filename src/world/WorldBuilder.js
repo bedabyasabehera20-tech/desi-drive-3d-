@@ -5,6 +5,11 @@ import {
   createAsphaltTextures,
   createSpeedBreakerTexture,
   createTerrainNoiseTexture,
+  createRockTextures,
+  createBarkTextures,
+  createLeafCardTexture,
+  createBushCardTexture,
+  createGrassTuftTexture,
   createDirtRoadTexture,
   createGuardrailTexture,
   createGantrySignTexture,
@@ -16,18 +21,17 @@ import {
   buildDetailedPetrolPlaza,
   buildLakeBridge,
   createMultiBranchTrunkGeometry,
+  createLeafCrownGeometry,
+  createBushClusterGeometry,
+  createGrassTuftGeometry,
 } from './ProceduralModels.js';
 import { WaterSystem } from './WaterSystem.js';
 import { NPCSystem } from './NPCSystem.js';
 
 /**
- * Phase 3 Open-World Builder combining all 8 3D realism systems:
- *  - Continuous 1.6 km x 1.6 km heightmap terrain (smooth off-road transitions + CANNON.Heightfield)
- *  - Carved scenic Lake/River with custom GLSL animated Water Shader & arched driveable Bridge
- *  - Detailed Petrol Pump + Hoses + Trusses + Dhaba + Village Bazaar (pillars, arches, emissive windows)
- *  - Instanced 42 NPCs, multi-branch trees, bushes, grass tufts, boulders, fences & km milestones
- *  - Vertex-shader wind sway on foliage, grass & cloth flags
- *  - Day / Golden Evening / Night lighting presets with soft PCF shadows & emissive glows
+ * Phase 3+ Open-World Builder combining realistic PBR textures, alpha-cutout foliage cards,
+ * atmospheric sky scattering + live sky PMREM reflections, beveled highway shoulders,
+ * complete static building/prop colliders, GLSL lake water, NPCs, wind & lighting modes.
  */
 export class WorldBuilder {
   constructor(scene, renderer, physicsWorld, roadSpline, openWorldData, windSystem, isMobile = false) {
@@ -38,7 +42,7 @@ export class WorldBuilder {
     this.openWorld = openWorldData;
     this.wind = windSystem;
     this.isMobile = isMobile;
-    this.maxAniso = Math.min(isMobile ? 4 : 8, renderer.capabilities.getMaxAnisotropy());
+    this.maxAniso = Math.min(isMobile ? 8 : 16, renderer.capabilities.getMaxAnisotropy());
 
     this.worldGroup = new THREE.Group();
     this.scene.add(this.worldGroup);
@@ -57,6 +61,9 @@ export class WorldBuilder {
     this.npcSystem = null;
     this.sharedArch = null;
     this.skyMat = null;
+    this.pmremGenerator = null;
+    this._envRT = null;
+    this._rockTex = null;
   }
 
   registerEmissive(mat, nightScale = 1.0) {
@@ -108,26 +115,8 @@ export class WorldBuilder {
   }
 
   _setupLighting() {
-    // Build natural outdoor sky/ground PMREM environment (eliminates RoomEnvironment white studio softboxes!)
-    const pmrem = new THREE.PMREMGenerator(this.renderer);
-    const envScene = new THREE.Scene();
-    const envGeo = new THREE.SphereGeometry(20, 16, 12);
-    const envMat = new THREE.ShaderMaterial({
-      side: THREE.BackSide,
-      uniforms: {
-        uSky: { value: new THREE.Color(0x6b9ad4) },
-        uHorizon: { value: new THREE.Color(0xebc9a6) },
-        uGround: { value: new THREE.Color(0x4f4a3c) },
-      },
-      vertexShader: `varying vec3 vD; void main(){ vD = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }`,
-      fragmentShader: `uniform vec3 uSky; uniform vec3 uHorizon; uniform vec3 uGround; varying vec3 vD; void main(){ vec3 c = vD.y > 0.0 ? mix(uHorizon, uSky, pow(vD.y, 0.55)) : mix(uHorizon, uGround, clamp(-vD.y * 2.5, 0.0, 1.0)); gl_FragColor = vec4(c * 0.9, 1.0); }`,
-    });
-    envScene.add(new THREE.Mesh(envGeo, envMat));
-    const envTex = pmrem.fromScene(envScene, 0.04).texture;
-    this.scene.environment = envTex;
-    envGeo.dispose();
-    envMat.dispose();
-    pmrem.dispose();
+    this.pmremGenerator = new THREE.PMREMGenerator(this.renderer);
+    this.pmremGenerator.compileEquirectangularShader();
 
     this.scene.fog = new THREE.Fog(0xdcb08e, 155, 820);
     this.scene.background = new THREE.Color(0xf2b57e);
@@ -151,18 +140,19 @@ export class WorldBuilder {
     this.scene.add(this.sunLight.target);
   }
 
-  _buildSkyDome() {
-    const skyGeo = new THREE.SphereGeometry(990, 28, 16);
-    this.skyMat = new THREE.ShaderMaterial({
+  _createAtmosphericSkyMaterial(isEnvBake = false) {
+    return new THREE.ShaderMaterial({
       side: THREE.BackSide,
-      depthWrite: false,
+      depthWrite: !isEnvBake ? false : true,
       fog: false,
       uniforms: {
         uHorizon: { value: new THREE.Color(0xf2b57e) },
         uZenith: { value: new THREE.Color(0x2d5b9e) },
+        uGround: { value: new THREE.Color(0x4d4336) },
         uSunDir: { value: this._sunDir.clone() },
         uSunColor: { value: new THREE.Color(0xffc985) },
         uStarAlpha: { value: 0.0 },
+        uIsEnvBake: { value: isEnvBake ? 1.0 : 0.0 },
       },
       vertexShader: `
         varying vec3 vWorldDir;
@@ -175,51 +165,127 @@ export class WorldBuilder {
       fragmentShader: `
         uniform vec3 uHorizon;
         uniform vec3 uZenith;
+        uniform vec3 uGround;
         uniform vec3 uSunDir;
         uniform vec3 uSunColor;
         uniform float uStarAlpha;
+        uniform float uIsEnvBake;
         varying vec3 vWorldDir;
 
         float hash(vec2 p) {
-          return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+          return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
+        }
+
+        float vnoise(vec2 p) {
+          vec2 i = floor(p);
+          vec2 f = fract(p);
+          f = f * f * (3.0 - 2.0 * f);
+          float a = hash(i);
+          float b = hash(i + vec2(1.0, 0.0));
+          float c = hash(i + vec2(0.0, 1.0));
+          float d = hash(i + vec2(1.0, 1.0));
+          return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+        }
+
+        float fbm(vec2 p) {
+          float v = 0.0;
+          float a = 0.5;
+          for (int i = 0; i < 4; i++) {
+            v += a * vnoise(p);
+            p *= 2.03;
+            a *= 0.5;
+          }
+          return v;
         }
 
         void main() {
           vec3 dir = normalize(vWorldDir);
-          float h = clamp(dir.y, 0.0, 1.0);
-          vec3 col = mix(uHorizon, uZenith, pow(h, 0.52));
+          float elev = dir.y;
+          float h = clamp(elev, 0.0, 1.0);
 
-          float band = exp(-h * 7.5) * 0.25;
-          col += uSunColor * band * 0.45;
+          // Rayleigh atmospheric optical depth curve (deep rich zenith -> scattered horizon)
+          vec3 col = mix(uHorizon, uZenith, pow(h, 0.44));
+          // Subtle cyan-blue mid-sky atmospheric scatter band
+          vec3 midScatter = mix(uHorizon, uZenith, 0.52);
+          col = mix(col, midScatter, smoothstep(0.0, 0.25, h) * (1.0 - smoothstep(0.25, 0.72, h)) * 0.22);
 
-          float sunDot = max(dot(dir, uSunDir), 0.0);
-          col += uSunColor * pow(sunDot, 14.0) * 0.36;
-          col += vec3(1.0, 0.98, 0.92) * smoothstep(0.996, 0.9992, sunDot) * 1.65;
+          // Warm horizon aerosol scattering & atmospheric belt
+          float horizonBelt = exp(-abs(elev) * 6.2);
+          vec3 scatterTint = mix(uHorizon, uSunColor, 0.45);
+          col += scatterTint * horizonBelt * mix(0.32, 0.14, uStarAlpha);
 
-          // Subtle fair-weather clouds
-          if (dir.y > 0.04) {
-            vec2 uv = dir.xz / (dir.y + 0.16);
-            float c1 = sin(uv.x * 2.0 + 0.5) * cos(uv.y * 1.8 - 0.4);
-            float c2 = sin(uv.x * 4.5 - uv.y * 2.9) * 0.48;
-            float cloud = smoothstep(0.30, 0.84, c1 + c2);
-            vec3 cloudCol = mix(vec3(0.98, 0.96, 0.94), uHorizon * 1.08, 0.42);
-            col = mix(col, cloudCol, cloud * 0.26 * (1.0 - uStarAlpha * 0.72) * smoothstep(0.04, 0.28, dir.y));
+          // Henyey-Greenstein Mie forward scattering glow around sun/moon
+          float mu = max(dot(dir, normalize(uSunDir)), 0.0);
+          float g = 0.78;
+          float mie = (1.0 - g * g) / (4.0 * 3.14159 * pow(max(1.0 + g * g - 2.0 * g * mu, 0.05), 1.5));
+          col += uSunColor * min(mie * 0.11, 0.95) * (1.0 - uStarAlpha * 0.55);
+          // Crisp soft sun halo + solar disc
+          col += uSunColor * pow(mu, 28.0) * 0.42;
+          float disc = smoothstep(0.9982, 0.99945, mu);
+          float limb = smoothstep(0.995, 0.9991, mu) * 0.35;
+          col += mix(uSunColor, vec3(1.0, 0.99, 0.95), 0.75) * (disc * (uIsEnvBake > 0.5 ? 1.85 : 2.65) + limb);
+
+          // Multi-octave fair-weather atmospheric clouds illuminated toward the sun
+          if (elev > 0.035) {
+            vec2 cuv = dir.xz / (elev + 0.19) * 1.15;
+            float cl = fbm(cuv * 1.0 + vec2(0.4, -0.7));
+            float clDetail = fbm(cuv * 2.4 - vec2(1.2, 0.3));
+            float density = smoothstep(0.44, 0.80, cl * 0.72 + clDetail * 0.36);
+            float cloudAlpha = density * smoothstep(0.035, 0.24, elev) * (1.0 - uStarAlpha * 0.76);
+            vec3 sunLit = mix(vec3(0.98, 0.96, 0.94), uSunColor * 1.18, 0.38 + 0.45 * pow(mu, 3.0));
+            vec3 cloudShade = mix(uZenith * 0.85, uHorizon * 0.92, 0.65);
+            vec3 cloudCol = mix(cloudShade, sunLit, clamp(0.42 + pow(mu, 2.0) * 0.52, 0.0, 1.0));
+            col = mix(col, cloudCol, cloudAlpha * 0.56);
           }
 
           // Twinkling night sky stars
-          if (uStarAlpha > 0.01 && dir.y > 0.08) {
-            vec2 starCell = floor(dir.xz / (dir.y + 0.22) * 165.0);
+          if (uStarAlpha > 0.01 && elev > 0.06 && uIsEnvBake < 0.5) {
+            vec2 starCell = floor(dir.xz / (elev + 0.22) * 185.0);
             float s = hash(starCell);
-            if (s > 0.993) {
-              col += vec3(0.85, 0.92, 1.0) * uStarAlpha * smoothstep(0.08, 0.45, dir.y) * 1.1;
+            if (s > 0.992) {
+              float tw = 0.65 + 0.35 * sin(s * 913.0);
+              col += vec3(0.84, 0.91, 1.0) * uStarAlpha * smoothstep(0.06, 0.42, elev) * 1.18 * tw;
             }
+          }
+
+          // Realistic ground/horizon reflection bounce for lower hemisphere of PMREM env map!
+          if (elev < 0.0) {
+            float gBlend = smoothstep(0.0, -0.45, elev);
+            vec3 gBounce = mix(uHorizon * 0.58, uGround, gBlend);
+            col = mix(col, gBounce, uIsEnvBake > 0.5 ? 0.98 : smoothstep(0.0, -0.18, elev));
           }
 
           gl_FragColor = vec4(col, 1.0);
         }
       `,
     });
+  }
+
+  _buildSkyDome() {
+    const skyGeo = new THREE.SphereGeometry(990, 36, 20);
+    this.skyMat = this._createAtmosphericSkyMaterial(false);
     this.worldGroup.add(new THREE.Mesh(skyGeo, this.skyMat));
+  }
+
+  _bakeEnvironmentFromSky(preset) {
+    if (!this.pmremGenerator) return;
+    const envScene = new THREE.Scene();
+    const envGeo = new THREE.SphereGeometry(24, 24, 16);
+    const envMat = this._createAtmosphericSkyMaterial(true);
+    envMat.uniforms.uHorizon.value.setHex(preset.horizonColor);
+    envMat.uniforms.uZenith.value.setHex(preset.zenithColor);
+    envMat.uniforms.uGround.value.setHex(preset.hemiGroundColor).multiplyScalar(1.05);
+    envMat.uniforms.uSunDir.value.copy(this._sunDir);
+    envMat.uniforms.uSunColor.value.setHex(preset.sunColor);
+    envMat.uniforms.uStarAlpha.value = preset.starAlpha;
+    envScene.add(new THREE.Mesh(envGeo, envMat));
+
+    const newRT = this.pmremGenerator.fromScene(envScene, 0.02);
+    if (this._envRT) this._envRT.dispose();
+    this._envRT = newRT;
+    this.scene.environment = newRT.texture;
+    envGeo.dispose();
+    envMat.dispose();
   }
 
   applyLightingMode(mode) {
@@ -242,10 +308,14 @@ export class WorldBuilder {
     if (this.skyMat) {
       this.skyMat.uniforms.uHorizon.value.setHex(preset.horizonColor);
       this.skyMat.uniforms.uZenith.value.setHex(preset.zenithColor);
+      this.skyMat.uniforms.uGround.value.setHex(preset.hemiGroundColor).multiplyScalar(0.72);
       this.skyMat.uniforms.uSunDir.value.copy(this._sunDir);
       this.skyMat.uniforms.uSunColor.value.setHex(preset.sunColor);
       this.skyMat.uniforms.uStarAlpha.value = preset.starAlpha;
     }
+
+    // Regenerate PMREM reflection cube directly from the live atmospheric Sky shader!
+    this._bakeEnvironmentFromSky(preset);
 
     for (const entry of this.emissiveEntries) {
       entry.mat.emissiveIntensity = preset.emissiveBoost * entry.nightScale;
@@ -387,14 +457,65 @@ export class WorldBuilder {
 
     geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
     const tTex = createTerrainNoiseTexture(this.maxAniso);
+    this._rockTex = createRockTextures(this.maxAniso);
+
     const terrainMat = new THREE.MeshStandardMaterial({
       vertexColors: true,
       map: tTex.map,
+      roughnessMap: tTex.roughnessMap,
       normalMap: tTex.normalMap,
-      normalScale: new THREE.Vector2(0.55, 0.55),
-      roughness: 0.95,
+      normalScale: new THREE.Vector2(0.45, 0.45),
+      roughness: 1.0,
       metalness: 0.0,
     });
+    const rockMap = this._rockTex.map;
+    terrainMat.onBeforeCompile = (shader) => {
+      shader.uniforms.uRockMap = { value: rockMap };
+      shader.vertexShader = shader.vertexShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+           varying vec3 vTerrWorldPos;
+           varying vec3 vTerrNormal;`
+        )
+        .replace(
+          '#include <begin_vertex>',
+          `#include <begin_vertex>
+           vTerrWorldPos = (modelMatrix * vec4(position, 1.0)).xyz;
+           vTerrNormal = normalize(normal);`
+        );
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+           uniform sampler2D uRockMap;
+           varying vec3 vTerrWorldPos;
+           varying vec3 vTerrNormal;`
+        )
+        .replace(
+          '#include <map_fragment>',
+          `#include <map_fragment>
+           float rockSlope = smoothstep(0.11, 0.30, 1.0 - max(vTerrNormal.y, 0.0));
+           float peakMask = smoothstep(46.0, 102.0, vTerrWorldPos.y) * 0.48;
+           float rWeight = clamp(max(rockSlope, peakMask), 0.0, 1.0);
+           if (rWeight > 0.01) {
+             vec3 nAbs = abs(vTerrNormal);
+             nAbs = max(nAbs, vec3(0.001));
+             nAbs /= (nAbs.x + nAbs.y + nAbs.z);
+             float rScale = 0.024;
+             vec3 rXZ = texture2D(uRockMap, vTerrWorldPos.xz * rScale).rgb;
+             vec3 rXY = texture2D(uRockMap, vTerrWorldPos.xy * rScale).rgb;
+             vec3 rZY = texture2D(uRockMap, vTerrWorldPos.zy * rScale).rgb;
+             vec3 rockCol = rXZ * nAbs.y + rXY * nAbs.z + rZY * nAbs.x;
+             // Subtle snow/mist highlight on very high peaks
+             float highSnow = smoothstep(82.0, 132.0, vTerrWorldPos.y) * smoothstep(0.68, 0.90, vTerrNormal.y);
+             rockCol = mix(rockCol, vec3(0.84, 0.88, 0.92), highSnow * 0.55);
+             diffuseColor.rgb = mix(diffuseColor.rgb, rockCol, rWeight * 0.88);
+           }`
+        );
+    };
+    terrainMat.customProgramCacheKey = () => 'terrain_triplanar_rock_v2';
+
     const terrainMesh = new THREE.Mesh(geo, terrainMat);
     terrainMesh.receiveShadow = true;
     this.worldGroup.add(terrainMesh);
@@ -417,10 +538,11 @@ export class WorldBuilder {
       const pR = f.position.clone().addScaledVector(f.right, halfW);
       const vCoord = (u * totalLen) / 12.0;
 
-      const skirtL = pL.clone().addScaledVector(f.left, 1.45);
-      skirtL.y -= 0.12;
-      const skirtR = pR.clone().addScaledVector(f.right, 1.45);
-      skirtR.y -= 0.12;
+      // Wide beveled outer visual skirt blending seamlessly down into dirt shoulder
+      const skirtL = pL.clone().addScaledVector(f.left, 2.5);
+      skirtL.y -= 0.14;
+      const skirtR = pR.clone().addScaledVector(f.right, 2.5);
+      skirtR.y -= 0.14;
 
       verts.push(skirtL.x, skirtL.y, skirtL.z, pL.x, pL.y, pL.z, pR.x, pR.y, pR.z, skirtR.x, skirtR.y, skirtR.z);
       uvs.push(0, vCoord, 0, vCoord, 1, vCoord, 1, vCoord);
@@ -443,7 +565,7 @@ export class WorldBuilder {
       map: texSet.map,
       roughnessMap: texSet.roughnessMap,
       normalMap: texSet.normalMap,
-      normalScale: new THREE.Vector2(0.45, 0.45),
+      normalScale: new THREE.Vector2(0.52, 0.52),
       roughness: 1.0,
       metalness: 0.0,
       polygonOffset: true,
@@ -477,6 +599,58 @@ export class WorldBuilder {
         material: 'road',
         surface: SURFACE_TYPES.ASPHALT,
       });
+    }
+
+    // Smooth beveled shoulder ramp slabs on BOTH sides of NH-44 -> zero ledge snagging!
+    const rampCount = Math.floor(slabCount * 0.5);
+    const rampWidth = 3.6;
+    const halfRampW = rampWidth * 0.5;
+    const rampThick = 0.55;
+    const halfRampThick = rampThick * 0.5;
+    const tiltRad = 0.22; // ~12.6° gentle downward slope into terrain
+    const zAxis = new THREE.Vector3(0, 0, 1);
+
+    for (let i = 0; i < rampCount; i++) {
+      const f0 = this.spline.sample(i / rampCount);
+      const f1 = this.spline.sample((i + 1) / rampCount);
+      const mid = f0.position.clone().add(f1.position).multiplyScalar(0.5);
+      const chord = f1.position.clone().sub(f0.position);
+      const fwd = chord.clone().normalize();
+      const right = new THREE.Vector3().crossVectors(fwd, up).normalize();
+      const left = right.clone().negate();
+      const slabUp = new THREE.Vector3().crossVectors(right, fwd).normalize();
+      const baseQuat = new THREE.Quaternion().setFromRotationMatrix(
+        new THREE.Matrix4().makeBasis(left, slabUp, fwd)
+      );
+
+      for (const side of [1, -1]) {
+        const sideDir = side > 0 ? left : right;
+        const probeX = mid.x + sideDir.x * (halfW + 1.8);
+        const probeZ = mid.z + sideDir.z * (halfW + 1.8);
+        // Keep Petrol Plaza driveway entrance perfectly flat & flush
+        if (this.openWorld.getPlazaDistance(probeX, probeZ) < 2.2) continue;
+
+        const tiltQuat = new THREE.Quaternion().setFromAxisAngle(zAxis, -side * tiltRad);
+        const rampQuat = baseQuat.clone().multiply(tiltQuat);
+        const worldOut = new THREE.Vector3(side, 0, 0).applyQuaternion(rampQuat);
+        const rampUp = new THREE.Vector3(0, 1, 0).applyQuaternion(rampQuat);
+
+        const hinge = mid
+          .clone()
+          .addScaledVector(sideDir, halfW + 0.45)
+          .addScaledVector(slabUp, -0.015);
+        const rampCenter = hinge
+          .addScaledVector(worldOut, halfRampW)
+          .addScaledVector(rampUp, -halfRampThick);
+
+        this.physicsWorld.addStaticBox({
+          position: rampCenter,
+          quaternion: rampQuat,
+          halfExtents: { x: halfRampW, y: halfRampThick, z: chord.length() * 0.5 + 0.48 },
+          material: 'road',
+          surface: SURFACE_TYPES.SHOULDER,
+        });
+      }
     }
   }
 
@@ -705,6 +879,17 @@ export class WorldBuilder {
       col.position.set(side * (span * 0.5), height * 0.5, 0);
       col.castShadow = true;
       gantry.add(col);
+
+      const colWorld = new THREE.Vector3(side * (span * 0.5), height * 0.5, 0)
+        .applyQuaternion(f.quaternion)
+        .add(f.position);
+      this.physicsWorld.addStaticBox({
+        position: colWorld,
+        quaternion: f.quaternion,
+        halfExtents: { x: 0.38, y: height * 0.5, z: 0.38 },
+        material: 'barrier',
+        surface: SURFACE_TYPES.BARRIER,
+      });
     }
     const beam = new THREE.Mesh(new THREE.BoxGeometry(span + 0.6, 0.55, 0.55), this.sharedArch.steelTruss);
     beam.position.set(0, height - 0.15, 0);
@@ -805,16 +990,17 @@ export class WorldBuilder {
     this.worldGroup.add(kmBases);
     this.worldGroup.add(kmTops);
 
-    // Wooden post-and-rail fences bordering west meadow trail edge
+    // Wooden post-and-rail fences bordering west meadow trail edge + glancing static collider
     const fenceGroup = new THREE.Group();
-    for (let i = 0; i < 14; i++) {
+    const fenceCount = 14;
+    for (let i = 0; i < fenceCount; i++) {
       const fx = -16 - i * 3.8;
       const fz = 114 + i * 1.4;
       const fy = this.openWorld.getTerrainHeight(fx, fz);
       const post = new THREE.Mesh(new THREE.BoxGeometry(0.16, 1.15, 0.16), this.sharedArch.wood);
       post.position.set(fx, fy + 0.55, fz);
       fenceGroup.add(post);
-      if (i < 13) {
+      if (i < fenceCount - 1) {
         for (const ry of [0.42, 0.86]) {
           const rail = new THREE.Mesh(new THREE.BoxGeometry(4.1, 0.1, 0.08), this.sharedArch.wood);
           rail.position.set(fx - 1.9, fy + ry, fz + 0.7);
@@ -823,6 +1009,22 @@ export class WorldBuilder {
         }
       }
     }
+    const fStartX = -16;
+    const fStartZ = 114;
+    const fEndX = -16 - (fenceCount - 1) * 3.8;
+    const fEndZ = 114 + (fenceCount - 1) * 1.4;
+    const fMidX = (fStartX + fEndX) * 0.5;
+    const fMidZ = (fStartZ + fEndZ) * 0.5;
+    const fMidY = this.openWorld.getTerrainHeight(fMidX, fMidZ);
+    const fLen = Math.hypot(fEndX - fStartX, fEndZ - fStartZ);
+    const fYaw = Math.atan2(-(fEndZ - fStartZ), fEndX - fStartX);
+    this.physicsWorld.addStaticBox({
+      position: { x: fMidX, y: fMidY + 0.6, z: fMidZ },
+      quaternion: new THREE.Quaternion().setFromAxisAngle(yAxis, fYaw),
+      halfExtents: { x: fLen * 0.5 + 0.2, y: 0.7, z: 0.22 },
+      material: 'barrier',
+      surface: SURFACE_TYPES.BARRIER,
+    });
     this.worldGroup.add(fenceGroup);
   }
 
@@ -857,41 +1059,44 @@ export class WorldBuilder {
       return (seed - 1) / 2147483646;
     };
 
-    // 1. Multi-branch trees + WIND-SWAYING layered foliage clusters!
+    // 1. Multi-branch fissured-bark trees + organic ALPHA-CUTOUT leaf-card crowns (ZERO blob trees!)
     const treeCount = this.isMobile ? Math.floor(sc.treeCount * 0.72) : sc.treeCount;
+    const barkTex = createBarkTextures(this.maxAniso);
     const trunkGeo = createMultiBranchTrunkGeometry();
     const trunkMat = new THREE.MeshStandardMaterial({
-      color: 0x5c422c,
-      map: this.sharedArch.wood.map,
+      color: 0xffffff,
+      map: barkTex.map,
+      normalMap: barkTex.normalMap,
+      normalScale: new THREE.Vector2(1.15, 1.15),
       roughness: 0.94,
+      metalness: 0.0,
     });
 
-    const tier1Geo = new THREE.DodecahedronGeometry(2.35, 0);
-    tier1Geo.scale(1.28, 0.72, 1.2);
-    tier1Geo.translate(0.1, 3.85, 0.0);
-
-    const tier2Geo = new THREE.DodecahedronGeometry(1.9, 0);
-    tier2Geo.scale(1.12, 0.78, 1.1);
-    tier2Geo.translate(0.55, 5.25, 0.18);
-
-    const tier3Geo = new THREE.DodecahedronGeometry(1.25, 0);
-    tier3Geo.scale(1.0, 0.85, 1.0);
-    tier3Geo.translate(-0.35, 6.25, -0.22);
-
+    const crownGeo = createLeafCrownGeometry();
+    const leafTex = createLeafCardTexture(this.maxAniso);
     const foliageMat = this.wind.applyFoliageSway(
-      new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.85, flatShading: true }),
-      0.34, 0.22, 2.2
+      new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        map: leafTex,
+        alphaTest: 0.28,
+        side: THREE.DoubleSide,
+        roughness: 0.78,
+        metalness: 0.0,
+      }),
+      0.34,
+      0.22,
+      2.2
     );
 
     const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, treeCount);
-    const t1 = new THREE.InstancedMesh(tier1Geo, foliageMat, treeCount);
-    const t2 = new THREE.InstancedMesh(tier2Geo, foliageMat, treeCount);
-    const t3 = new THREE.InstancedMesh(tier3Geo, foliageMat, treeCount);
-    t1.castShadow = true;
-    t1.receiveShadow = true;
-    t2.castShadow = !this.isMobile;
+    const crowns = new THREE.InstancedMesh(crownGeo, foliageMat, treeCount);
+    trunks.castShadow = !this.isMobile;
+    trunks.receiveShadow = true;
+    crowns.castShadow = true;
+    crowns.receiveShadow = true;
 
-    const treePalette = [0x3d682d, 0x4b7734, 0x5a8338, 0x355c2b, 0x678a3e];
+    // Rich natural Indian broadleaf green variation (neem / banyan / peepal tones)
+    const treePalette = [0x356b2b, 0x427c34, 0x2d5e27, 0x4d8739, 0x3b7230, 0x4a7f32];
     const tmpCol = new THREE.Color();
     const mat4 = new THREE.Matrix4();
     const pos = new THREE.Vector3();
@@ -909,40 +1114,46 @@ export class WorldBuilder {
       const y = this.openWorld.getTerrainHeight(x, z);
       if (y > 46 || y < this.openWorld.water.waterLevel + 0.5) continue;
 
-      const s = 0.72 + rand() * 1.15;
-      pos.set(x, y - 0.16, z);
+      const s = 0.78 + rand() * 1.18;
+      pos.set(x, y - 0.22, z);
       quat.setFromAxisAngle(yAxis, rand() * Math.PI * 2);
-      scl.set(s, s * (0.85 + rand() * 0.4), s);
+      scl.set(s, s * (0.86 + rand() * 0.36), s);
       mat4.compose(pos, quat, scl);
 
       trunks.setMatrixAt(placed, mat4);
-      t1.setMatrixAt(placed, mat4);
-      t2.setMatrixAt(placed, mat4);
-      t3.setMatrixAt(placed, mat4);
+      crowns.setMatrixAt(placed, mat4);
 
       tmpCol.setHex(treePalette[placed % treePalette.length]);
-      t1.setColorAt(placed, tmpCol);
-      t2.setColorAt(placed, tmpCol.clone().offsetHSL(0.01, 0.03, 0.05));
-      t3.setColorAt(placed, tmpCol.clone().offsetHSL(0.02, 0.05, 0.10));
+      tmpCol.offsetHSL((rand() - 0.5) * 0.025, (rand() - 0.5) * 0.06, (rand() - 0.5) * 0.06);
+      crowns.setColorAt(placed, tmpCol);
       placed++;
     }
-    trunks.count = t1.count = t2.count = t3.count = placed;
-    [trunks, t1, t2, t3].forEach((m) => {
+    trunks.count = crowns.count = placed;
+    [trunks, crowns].forEach((m) => {
       m.instanceMatrix.needsUpdate = true;
       if (m.instanceColor) m.instanceColor.needsUpdate = true;
       this.worldGroup.add(m);
     });
 
-    // 2. Wind-swaying Instanced Bushes
+    // 2. Wind-swaying Alpha-Cutout Crossed Leafy Shrubs (replaces dodecahedrons!)
     const bushCount = this.isMobile ? Math.floor(sc.bushCount * 0.7) : sc.bushCount;
-    const bushGeo = new THREE.DodecahedronGeometry(0.95, 0);
-    bushGeo.scale(1.25, 0.68, 1.15);
-    bushGeo.translate(0, 0.45, 0);
+    const bushGeo = createBushClusterGeometry();
+    const bushTex = createBushCardTexture(this.maxAniso);
     const bushMat = this.wind.applyFoliageSway(
-      new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9, flatShading: true }),
-      0.16, 0.75, 0.05
+      new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        map: bushTex,
+        alphaTest: 0.42,
+        side: THREE.DoubleSide,
+        roughness: 0.88,
+        metalness: 0.0,
+      }),
+      0.16,
+      0.75,
+      0.05
     );
     const bushes = new THREE.InstancedMesh(bushGeo, bushMat, bushCount);
+    bushes.receiveShadow = true;
     let bPlaced = 0;
     guard = 0;
     while (bPlaced < bushCount && guard < bushCount * 10) {
@@ -952,13 +1163,16 @@ export class WorldBuilder {
       if (this.openWorld.getClearanceFromCorridors(x, z) < 6.0) continue;
       const y = this.openWorld.getTerrainHeight(x, z);
       if (y > 32 || y < this.openWorld.water.waterLevel + 0.35) continue;
-      const s = 0.65 + rand() * 0.85;
-      pos.set(x, y - 0.1, z);
+      const s = 0.72 + rand() * 0.92;
+      pos.set(x, y - 0.08, z);
       quat.setFromAxisAngle(yAxis, rand() * Math.PI * 2);
-      scl.set(s, s, s);
+      scl.set(s, s * (0.85 + rand() * 0.35), s);
       mat4.compose(pos, quat, scl);
       bushes.setMatrixAt(bPlaced, mat4);
-      bushes.setColorAt(bPlaced, tmpCol.setHex(treePalette[bPlaced % treePalette.length]).offsetHSL(0.02, -0.05, 0.03));
+      bushes.setColorAt(
+        bPlaced,
+        tmpCol.setHex(treePalette[bPlaced % treePalette.length]).offsetHSL(0.015, -0.04, 0.05)
+      );
       bPlaced++;
     }
     bushes.count = bPlaced;
@@ -966,13 +1180,22 @@ export class WorldBuilder {
     if (bushes.instanceColor) bushes.instanceColor.needsUpdate = true;
     this.worldGroup.add(bushes);
 
-    // 3. Wind-swaying Instanced Tall Grass Tufts (adds lush meadow depth!)
+    // 3. Wind-swaying Alpha-Cutout Meadow Grass Blade Tufts (replaces cones!)
     const grassCount = this.isMobile ? Math.floor(sc.grassTuftCount * 0.62) : sc.grassTuftCount;
-    const tuftGeo = new THREE.ConeGeometry(0.32, 0.85, 4);
-    tuftGeo.translate(0, 0.4, 0);
+    const tuftGeo = createGrassTuftGeometry();
+    const grassTex = createGrassTuftTexture(this.maxAniso);
     const tuftMat = this.wind.applyFoliageSway(
-      new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.92, side: THREE.DoubleSide }),
-      0.22, 1.35, 0.05
+      new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        map: grassTex,
+        alphaTest: 0.38,
+        side: THREE.DoubleSide,
+        roughness: 0.92,
+        metalness: 0.0,
+      }),
+      0.22,
+      1.35,
+      0.05
     );
     const tufts = new THREE.InstancedMesh(tuftGeo, tuftMat, grassCount);
     let gPlaced = 0;
@@ -984,13 +1207,13 @@ export class WorldBuilder {
       if (this.openWorld.getClearanceFromCorridors(x, z) < 3.5) continue;
       const y = this.openWorld.getTerrainHeight(x, z);
       if (y > 22 || y < this.openWorld.water.waterLevel + 0.3) continue;
-      const s = 0.7 + rand() * 0.9;
-      pos.set(x, y - 0.08, z);
+      const s = 0.72 + rand() * 0.92;
+      pos.set(x, y - 0.06, z);
       quat.setFromAxisAngle(yAxis, rand() * Math.PI * 2);
-      scl.set(s, s * (0.7 + rand() * 0.8), s);
+      scl.set(s, s * (0.72 + rand() * 0.78), s);
       mat4.compose(pos, quat, scl);
       tufts.setMatrixAt(gPlaced, mat4);
-      tufts.setColorAt(gPlaced, tmpCol.setHex(gPlaced % 2 === 0 ? 0x6f8b3c : 0x9b9b4f));
+      tufts.setColorAt(gPlaced, tmpCol.setHex(gPlaced % 2 === 0 ? 0x9bb35a : 0xc0bc6d));
       gPlaced++;
     }
     tufts.count = gPlaced;
@@ -998,11 +1221,28 @@ export class WorldBuilder {
     if (tufts.instanceColor) tufts.instanceColor.needsUpdate = true;
     this.worldGroup.add(tufts);
 
-    // 4. Faceted Granite Boulders
+    // 4. Stratified Weathered Granite Boulders (with Rock PBR albedo + normal map!)
     const rockCount = this.isMobile ? Math.floor(sc.rockCount * 0.65) : sc.rockCount;
-    const rockGeo = new THREE.DodecahedronGeometry(1.4, 0);
-    const rockMat = new THREE.MeshStandardMaterial({ color: 0x7b7872, roughness: 0.94, flatShading: true });
+    const rockGeo = new THREE.DodecahedronGeometry(1.4, 1);
+    const rp = rockGeo.attributes.position;
+    for (let i = 0; i < rp.count; i++) {
+      const vx = rp.getX(i), vy = rp.getY(i), vz = rp.getZ(i);
+      const n = 0.86 + 0.24 * Math.sin(vx * 2.1 + vz * 1.7) * Math.cos(vy * 2.4 - vx * 1.1);
+      rp.setXYZ(i, vx * n, vy * n, vz * n);
+    }
+    rockGeo.computeVertexNormals();
+    const rockTex = this._rockTex || createRockTextures(this.maxAniso);
+    const rockMat = new THREE.MeshStandardMaterial({
+      color: 0xa49e96,
+      map: rockTex.map,
+      normalMap: rockTex.normalMap,
+      normalScale: new THREE.Vector2(1.25, 1.25),
+      roughness: 0.94,
+      metalness: 0.02,
+    });
     const rocks = new THREE.InstancedMesh(rockGeo, rockMat, rockCount);
+    rocks.castShadow = !this.isMobile;
+    rocks.receiveShadow = true;
     let rPlaced = 0;
     guard = 0;
     while (rPlaced < rockCount && guard < rockCount * 12) {

@@ -152,16 +152,18 @@ export class OpenWorldData {
       y = THREE.MathUtils.lerp(bedY, y, bankT);
     }
 
-    // 2. Paved NH-44 highway loop flattening (minimal 0.04m drop -> zero snag ledge!)
+    // 2. Paved NH-44 highway loop flattening (flush beveled transition -> zero snag ledge!)
     const roadNear = this.spline.findNearest(x, z);
     const roadHalfW = this.config.roadWidth * 0.5;
-    const roadFlatEdge = roadHalfW + 4.2;
+    const roadFlatEdge = roadHalfW + 4.8;
     const roadClearEnd = roadHalfW + buffer;
     if (roadNear.distance < roadClearEnd) {
-      const targetRoadY =
-        roadNear.distance < roadHalfW + 0.6
-          ? roadNear.sample.position.y - 0.09
-          : roadNear.sample.position.y - 0.02;
+      const shoulderBlend = THREE.MathUtils.smoothstep(roadNear.distance, roadHalfW + 0.35, roadHalfW + 2.4);
+      const targetRoadY = THREE.MathUtils.lerp(
+        roadNear.sample.position.y - 0.08,
+        roadNear.sample.position.y - 0.015,
+        shoulderBlend
+      );
       const t = THREE.MathUtils.smoothstep(roadNear.distance, roadFlatEdge, roadClearEnd);
       y = THREE.MathUtils.lerp(targetRoadY, y, t);
     }

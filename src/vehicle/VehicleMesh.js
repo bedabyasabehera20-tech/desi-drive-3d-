@@ -25,23 +25,26 @@ export class VehicleMesh {
     this.materials = {
       paint: new THREE.MeshPhysicalMaterial({
         color: 0xd13c20,
-        metalness: 0.72,
-        roughness: 0.22,
+        metalness: 0.76,
+        roughness: 0.20,
         clearcoat: 1.0,
-        clearcoatRoughness: 0.06,
+        clearcoatRoughness: 0.05,
+        envMapIntensity: 1.15,
       }),
       trim: new THREE.MeshStandardMaterial({ color: 0x16191f, metalness: 0.30, roughness: 0.62 }),
       interior: new THREE.MeshStandardMaterial({ color: 0x22262e, roughness: 0.85, metalness: 0.05 }),
-      glossBlack: new THREE.MeshPhysicalMaterial({ color: 0x141820, metalness: 0.35, roughness: 0.42, clearcoat: 0.22 }),
-      // Semi-transparent reflective tinted glass -> reveals driver & interior clearly without glare blowout!
+      glossBlack: new THREE.MeshPhysicalMaterial({ color: 0x141820, metalness: 0.42, roughness: 0.36, clearcoat: 0.38, envMapIntensity: 1.05 }),
+      // Semi-transparent reflective tinted glass -> reveals driver & interior AND reflects live sky!
       glass: new THREE.MeshPhysicalMaterial({
-        color: 0x1b2d40,
-        metalness: 0.05,
-        roughness: 0.22,
-        clearcoat: 0.28,
-        reflectivity: 0.55,
+        color: 0x1a2c3e,
+        metalness: 0.10,
+        roughness: 0.14,
+        clearcoat: 0.55,
+        clearcoatRoughness: 0.08,
+        reflectivity: 0.72,
         transparent: true,
-        opacity: 0.42,
+        opacity: 0.44,
+        envMapIntensity: 1.15,
         side: THREE.FrontSide,
       }),
       alloy: new THREE.MeshStandardMaterial({ color: 0xe2e6ec, metalness: 0.96, roughness: 0.14 }), // chrome rims
