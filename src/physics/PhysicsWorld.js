@@ -98,6 +98,28 @@ export class PhysicsWorld {
   }
 
   /**
+   * Add a static upright cylinder collider (used for tree trunks so cars deflect cleanly).
+   */
+  addStaticCylinder({
+    position,
+    radius = 0.42,
+    height = 5.0,
+    material = 'barrier',
+    surface = 'barrier',
+  }) {
+    const body = new CANNON.Body({
+      mass: 0,
+      material: this.materials[material] || this.materials.barrier,
+      shape: new CANNON.Cylinder(radius, radius * 1.15, height, 6),
+      position: new CANNON.Vec3(position.x, position.y, position.z),
+    });
+    body.userData = { surface };
+    this.world.addBody(body);
+    this.staticBodies.push(body);
+    return body;
+  }
+
+  /**
    * Add a static collision body directly.
    */
   addBody(body) {

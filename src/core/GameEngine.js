@@ -226,12 +226,13 @@ export class GameEngine {
       this.postFX.setEnabled(true);
       this.world.setGlowLightsEnabled(true);
     } else {
-      // AUTO: bloom + soft shadows + warm local lights enabled, DPR gently capped for mobile 60 FPS
-      targetDpr = Math.min(dpr, this.isMobile ? 1.35 : 1.7);
+      // Crisp HD mobile & desktop sharpness capped cleanly at 1.75
+      targetDpr = Math.min(dpr, 1.75);
       this.renderer.shadowMap.enabled = true;
       this.postFX.setEnabled(true);
       this.world.setGlowLightsEnabled(true);
     }
+    this._targetDpr = targetDpr;
     this.renderer.setPixelRatio(targetDpr);
     this.renderer.setSize(window.innerWidth, window.innerHeight, false);
     this.postFX.resize(window.innerWidth, window.innerHeight);
@@ -242,6 +243,7 @@ export class GameEngine {
     const h = Math.max(1, window.innerHeight);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
+    this.renderer.setPixelRatio(this._targetDpr || Math.min(window.devicePixelRatio || 1, 1.75));
     this.renderer.setSize(w, h, false);
     this.postFX.resize(w, h);
   }

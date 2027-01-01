@@ -16,8 +16,8 @@ export const DEFAULT_PHYSICS_CONFIG = {
     width: 1.84,
     height: 0.44,          // Slimmer hull box raised off the ground -> zero snagging!
     length: 4.24,
-    shapeOffsetY: 0.18,    // Raises collision belly, LOWERS physical Center of Mass!
-    visualYOffset: 0.08,   // Aligns sleek car body flush over tires & wheel wells
+    shapeOffsetY: 0.43,    // +0.25m raised collision belly relative to wheels -> ZERO hill snagging!
+    visualYOffset: 0.08,   // Keeps visual SUV mesh planted cleanly (never floating!)
     linearDamping: 0.025,
     angularDamping: 0.28,
   },
@@ -28,12 +28,12 @@ export const DEFAULT_PHYSICS_CONFIG = {
     frontZ: 1.38,
     rearZ: -1.34,
     trackHalfWidth: 0.85,
-    connectionY: 0.04,     // Matched to raised shape offset for natural stance
+    connectionY: 0.04,     // Matched to chassis origin
     suspensionStiffness: 36,
-    suspensionRestLength: 0.39,
+    suspensionRestLength: 0.46,
     dampingCompression: 2.8,
     dampingRelaxation: 3.8,
-    maxSuspensionTravel: 0.34,
+    maxSuspensionTravel: 0.40,
     maxSuspensionForce: 105000,
     rollInfluence: 0.14,   // Lowered roll torque dramatically resists high-speed flips
     frontFrictionSlip: 3.25,

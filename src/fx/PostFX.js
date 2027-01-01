@@ -32,9 +32,9 @@ export class PostFX {
 
     this.bloomPass = new UnrealBloomPass(
       new THREE.Vector2(Math.max(1, Math.floor(w * bloomScale)), Math.max(1, Math.floor(h * bloomScale))),
-      0.20, // subtle cinematic strength
-      0.34, // soft tight halo
-      1.28  // HDR threshold -> ONLY true glowing emissives bloom, never sunlit paint/signs!
+      0.2,  // subtle glow ONLY on emissive headlights/lamps
+      0.35, // tight soft halo
+      1.15  // threshold -> eliminates white glare on SUV rear/roof!
     );
     this.composer.addPass(this.bloomPass);
 
@@ -94,17 +94,21 @@ export class PostFX {
 
   applyLightingPreset(preset) {
     this.bloomPass.strength = preset.bloomStrength;
+    this.bloomPass.radius = 0.35;
+    this.bloomPass.threshold = 1.15;
     this.gradePass.uniforms.uWarmth.value = preset.gradeWarmth;
     this.gradePass.uniforms.uContrast.value = preset.gradeContrast;
     this.renderer.toneMappingExposure = preset.exposure;
   }
 
   resize(width, height) {
+    const dpr = this.renderer.getPixelRatio();
+    this.composer.setPixelRatio(dpr);
     this.composer.setSize(width, Math.max(1, height));
     const scale = this.isMobile ? 0.5 : 0.75;
     this.bloomPass.setSize(
-      Math.max(1, Math.floor(width * scale)),
-      Math.max(1, Math.floor(height * scale))
+      Math.max(1, Math.floor(width * scale * dpr)),
+      Math.max(1, Math.floor(height * scale * dpr))
     );
   }
 

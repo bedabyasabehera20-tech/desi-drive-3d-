@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { RGBELoader } from 'three/examples/jsm/loaders/RGBELoader.js';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import * as CANNON from 'cannon-es';
 import { WORLD_CONFIG, SURFACE_TYPES } from './worldConfig.js';
 
@@ -7,10 +8,6 @@ const ASSETS_BASE = `${import.meta.env.BASE_URL}assets/`;
 import {
   createSpeedBreakerTexture,
   createRockTextures,
-  createBarkTextures,
-  createLeafCardTexture,
-  createBushCardTexture,
-  createGrassTuftTexture,
   createGuardrailTexture,
   createGantrySignTexture,
   createBreakerWarningTexture,
@@ -20,10 +17,6 @@ import {
   buildDetailedBuilding,
   buildDetailedPetrolPlaza,
   buildLakeBridge,
-  createMultiBranchTrunkGeometry,
-  createLeafCrownGeometry,
-  createBushClusterGeometry,
-  createGrassTuftGeometry,
 } from './ProceduralModels.js';
 import { WaterSystem } from './WaterSystem.js';
 import { NPCSystem } from './NPCSystem.js';
@@ -463,14 +456,14 @@ export class WorldBuilder {
 
     const norms = geo.attributes.normal;
     const colors = new Float32Array(vertCount * 3);
-    // Balanced lush tints so photographic grass_ground_diff_1k.jpg reads natural green-gold
-    const cSand = new THREE.Color(0xece0bc);
-    const cShoulder = new THREE.Color(0xcab992);
-    const cMeadow = new THREE.Color(0x98cc6e);
-    const cDryGrass = new THREE.Color(0xc2d184);
-    const cScrub = new THREE.Color(0x99aa78);
-    const cRock = new THREE.Color(0x8a8680);
-    const cPeak = new THREE.Color(0xdce2e8);
+    // Neutral bright vertex colors paired with terrainMat.color (#7cb356) for crisp lush meadow grass!
+    const cSand = new THREE.Color(0xf4ead2);
+    const cShoulder = new THREE.Color(0xd9cdb4);
+    const cMeadow = new THREE.Color(0xf0f7ea);
+    const cDryGrass = new THREE.Color(0xfff5d6);
+    const cScrub = new THREE.Color(0xcfd4b8);
+    const cRock = new THREE.Color(0xdcdad4);
+    const cPeak = new THREE.Color(0xeef2f6);
     const tmp = new THREE.Color();
 
     for (let i = 0; i < vertCount; i++) {
@@ -481,7 +474,7 @@ export class WorldBuilder {
       const slope = 1.0 - ny;
 
       const patch = 0.5 + 0.5 * this.openWorld.noise.fbm(wx * 0.014 + 2.3, wz * 0.014 - 5.1, 2);
-      tmp.copy(cMeadow).lerp(cDryGrass, patch * 0.52);
+      tmp.copy(cMeadow).lerp(cDryGrass, patch * 0.45);
 
       // Sandy shoreline beach transition around the lake!
       if (wy < this.openWorld.water.waterLevel + 0.85) {
@@ -492,10 +485,10 @@ export class WorldBuilder {
       const clearance = this.openWorld.getClearanceFromCorridors(wx, wz);
       if (clearance < 9.0 && wy >= this.openWorld.water.waterLevel + 0.4) {
         const dirtBlend = 1.0 - THREE.MathUtils.smoothstep(clearance, 1.0, 9.0);
-        tmp.lerp(cShoulder, dirtBlend * 0.65);
+        tmp.lerp(cShoulder, dirtBlend * 0.55);
       }
 
-      tmp.lerp(cScrub, THREE.MathUtils.smoothstep(slope, 0.06, 0.18) * 0.48);
+      tmp.lerp(cScrub, THREE.MathUtils.smoothstep(slope, 0.06, 0.18) * 0.45);
       tmp.lerp(cRock, THREE.MathUtils.smoothstep(slope, 0.13, 0.30) * 0.92);
       tmp.lerp(cPeak, THREE.MathUtils.smoothstep(wy, 56, 125) * (0.45 + 0.35 * (1.0 - slope)));
 
@@ -510,23 +503,24 @@ export class WorldBuilder {
     grassDiff.colorSpace = THREE.SRGBColorSpace;
     grassDiff.wrapS = THREE.RepeatWrapping;
     grassDiff.wrapT = THREE.RepeatWrapping;
-    grassDiff.repeat.set(96, 96);
+    grassDiff.repeat.set(288, 288);
     grassDiff.anisotropy = this.maxAniso;
 
     const grassAo = this.textureLoader.load(`${ASSETS_BASE}grass_ground_ao_1k.jpg`);
     grassAo.wrapS = THREE.RepeatWrapping;
     grassAo.wrapT = THREE.RepeatWrapping;
-    grassAo.repeat.set(96, 96);
+    grassAo.repeat.set(288, 288);
     grassAo.anisotropy = this.maxAniso;
 
     this._rockTex = createRockTextures(this.maxAniso);
 
     const terrainMat = new THREE.MeshStandardMaterial({
+      color: 0x7cb356,
       vertexColors: true,
       map: grassDiff,
       aoMap: grassAo,
-      aoMapIntensity: 0.85,
-      roughness: 0.94,
+      aoMapIntensity: 0.72,
+      roughness: 0.92,
       metalness: 0.0,
     });
     const rockMap = this._rockTex.map;
@@ -556,6 +550,8 @@ export class WorldBuilder {
         .replace(
           '#include <map_fragment>',
           `#include <map_fragment>
+           // Lift & green-balance the turf photo so grass looks crisp lush #7cb356 (never muddy brown!)
+           diffuseColor.rgb = vec3(diffuseColor.r * 0.92, diffuseColor.g * 1.65, diffuseColor.b * 0.95) * 1.38;
            float rockSlope = smoothstep(0.11, 0.30, 1.0 - max(vTerrNormal.y, 0.0));
            float peakMask = smoothstep(46.0, 102.0, vTerrWorldPos.y) * 0.48;
            float rWeight = clamp(max(rockSlope, peakMask), 0.0, 1.0);
@@ -568,14 +564,13 @@ export class WorldBuilder {
              vec3 rXY = texture2D(uRockMap, vTerrWorldPos.xy * rScale).rgb;
              vec3 rZY = texture2D(uRockMap, vTerrWorldPos.zy * rScale).rgb;
              vec3 rockCol = rXZ * nAbs.y + rXY * nAbs.z + rZY * nAbs.x;
-             // Subtle snow/mist highlight on very high peaks
              float highSnow = smoothstep(82.0, 132.0, vTerrWorldPos.y) * smoothstep(0.68, 0.90, vTerrNormal.y);
              rockCol = mix(rockCol, vec3(0.84, 0.88, 0.92), highSnow * 0.55);
-             diffuseColor.rgb = mix(diffuseColor.rgb, rockCol, rWeight * 0.88);
+             diffuseColor.rgb = mix(diffuseColor.rgb, rockCol, rWeight * 0.92);
            }`
         );
     };
-    terrainMat.customProgramCacheKey = () => 'terrain_grass_pbr_rock_v3';
+    terrainMat.customProgramCacheKey = () => 'terrain_grass_green_pbr_v4';
 
     const terrainMesh = new THREE.Mesh(geo, terrainMat);
     terrainMesh.receiveShadow = true;
@@ -1152,6 +1147,101 @@ export class WorldBuilder {
     }
   }
 
+  async _loadCleanGltf(loader, filename) {
+    const res = await fetch(`${ASSETS_BASE}${filename}`);
+    if (!res.ok) throw new Error(`HTTP ${res.status} loading ${filename}`);
+    const json = await res.json();
+
+    // Strip missing *_Normal.png references so GLTFLoader triggers ZERO 404 errors
+    if (Array.isArray(json.images)) {
+      const missingIdx = new Set();
+      json.images.forEach((im, idx) => {
+        if (im.uri && /_Normal\.png$/i.test(im.uri)) missingIdx.add(idx);
+      });
+      if (missingIdx.size > 0) {
+        const badTexIdx = new Set();
+        (json.textures || []).forEach((t, idx) => {
+          if (missingIdx.has(t.source)) badTexIdx.add(idx);
+        });
+        (json.materials || []).forEach((m) => {
+          if (m.normalTexture && badTexIdx.has(m.normalTexture.index)) {
+            delete m.normalTexture;
+          }
+        });
+        const neutralPng =
+          'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+        json.images = json.images.map((im) =>
+          im.uri && /_Normal\.png$/i.test(im.uri) ? { uri: neutralPng } : im
+        );
+      }
+    }
+
+    return new Promise((resolve, reject) => {
+      loader.parse(JSON.stringify(json), ASSETS_BASE, resolve, reject);
+    });
+  }
+
+  _instanceGltfAsset(gltf, placements, opts = {}) {
+    if (!placements.length) return;
+    gltf.scene.updateMatrixWorld(true);
+    const mat4 = new THREE.Matrix4();
+    const pos = new THREE.Vector3();
+    const quat = new THREE.Quaternion();
+    const scl = new THREE.Vector3();
+    const yAxis = new THREE.Vector3(0, 1, 0);
+
+    gltf.scene.traverse((child) => {
+      if (!child.isMesh) return;
+      const geom = child.geometry.clone();
+      geom.applyMatrix4(child.matrixWorld);
+
+      const srcMat = Array.isArray(child.material) ? child.material[0] : child.material;
+      const matName = srcMat?.name || child.name || '';
+      const isFoliage = opts.forceFoliage || /leaf|leaves|grass|flower/i.test(matName);
+
+      const mat = srcMat ? srcMat.clone() : new THREE.MeshStandardMaterial({ color: 0xffffff });
+      if (mat.map) {
+        mat.map.colorSpace = THREE.SRGBColorSpace;
+        mat.map.anisotropy = Math.min(4, this.maxAniso);
+        mat.map.needsUpdate = true;
+      }
+
+      if (isFoliage) {
+        mat.alphaTest = 0.5;
+        mat.transparent = false;
+        mat.depthWrite = true;
+        mat.side = THREE.DoubleSide;
+        mat.roughness = 0.82;
+        mat.metalness = 0.0;
+        this.wind.applyFoliageSway(
+          mat,
+          opts.swayAmp ?? 0.22,
+          opts.swayHeightScale ?? 0.35,
+          opts.swayStart ?? 0.4
+        );
+      } else {
+        mat.side = THREE.DoubleSide;
+        mat.roughness = 0.94;
+        mat.metalness = 0.0;
+      }
+
+      const inst = new THREE.InstancedMesh(geom, mat, placements.length);
+      inst.castShadow = isFoliage ? opts.castLeafShadow ?? true : !this.isMobile;
+      inst.receiveShadow = true;
+
+      for (let i = 0; i < placements.length; i++) {
+        const p = placements[i];
+        pos.set(p.x, p.y, p.z);
+        quat.setFromAxisAngle(yAxis, p.rotY);
+        scl.set(p.s, p.sy ?? p.s, p.s);
+        mat4.compose(pos, quat, scl);
+        inst.setMatrixAt(i, mat4);
+      }
+      inst.instanceMatrix.needsUpdate = true;
+      this.worldGroup.add(inst);
+    });
+  }
+
   _buildNatureInstancing() {
     const sc = WORLD_CONFIG.scenery;
     const tc = WORLD_CONFIG.terrain;
@@ -1161,167 +1251,117 @@ export class WorldBuilder {
       return (seed - 1) / 2147483646;
     };
 
-    // 1. Multi-branch fissured-bark trees + organic ALPHA-CUTOUT leaf-card crowns (ZERO blob trees!)
-    const treeCount = this.isMobile ? Math.floor(sc.treeCount * 0.72) : sc.treeCount;
-    const barkTex = createBarkTextures(this.maxAniso);
-    const trunkGeo = createMultiBranchTrunkGeometry();
-    const trunkMat = new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      map: barkTex.map,
-      normalMap: barkTex.normalMap,
-      normalScale: new THREE.Vector2(1.15, 1.15),
-      roughness: 0.94,
-      metalness: 0.0,
+    const TREE_FILES = [
+      'MapleTree_1.gltf',
+      'MapleTree_5.gltf',
+      'BirchTree_1.gltf',
+      'BirchTree_2.gltf',
+      'BirchTree_3.gltf',
+    ];
+
+    // 1. Pre-compute deterministic tree placements strictly outside road/trail/plaza/lake corridors
+    //    AND synchronously register upright cylinder trunk colliders!
+    const treeCount = this.isMobile ? 165 : 240;
+    const variantPlacements = TREE_FILES.map(() => []);
+    let placed = 0;
+    let guard = 0;
+    while (placed < treeCount && guard < treeCount * 16) {
+      guard++;
+      const x = tc.centerX + (rand() - 0.5) * 980;
+      const z = tc.centerZ + (rand() - 0.5) * 980;
+      if (this.openWorld.getClearanceFromCorridors(x, z) < 11.5) continue;
+      const y = this.openWorld.getTerrainHeight(x, z);
+      if (y > 46 || y < this.openWorld.water.waterLevel + 0.5) continue;
+
+      const s = 0.95 + rand() * 0.72;
+      const sy = s * (0.9 + rand() * 0.28);
+      const rotY = rand() * Math.PI * 2;
+      const vIdx = placed % TREE_FILES.length;
+      variantPlacements[vIdx].push({ x, y: y - 0.14, z, rotY, s, sy });
+
+      // Solid glancing cylinder trunk collider -> car cannot drive through tree trunks!
+      this.physicsWorld.addStaticCylinder({
+        position: { x, y: y + 2.2 * sy, z },
+        radius: 0.34 * s,
+        height: 4.8 * sy,
+        material: 'barrier',
+        surface: SURFACE_TYPES.BARRIER,
+      });
+      placed++;
+    }
+
+    // 2. Pre-compute real Grass_Small.gltf and Flower_1_Clump.gltf placements
+    const grassCount = this.isMobile ? 260 : 420;
+    const grassPlacements = [];
+    guard = 0;
+    while (grassPlacements.length < grassCount && guard < grassCount * 8) {
+      guard++;
+      const x = tc.centerX + (rand() - 0.5) * 580;
+      const z = tc.centerZ + (rand() - 0.5) * 580;
+      if (this.openWorld.getClearanceFromCorridors(x, z) < 3.4) continue;
+      const y = this.openWorld.getTerrainHeight(x, z);
+      if (y > 26 || y < this.openWorld.water.waterLevel + 0.3) continue;
+      const s = 1.25 + rand() * 1.15;
+      grassPlacements.push({ x, y: y - 0.04, z, rotY: rand() * Math.PI * 2, s, sy: s * (0.8 + rand() * 0.5) });
+    }
+
+    const flowerCount = this.isMobile ? 110 : 180;
+    const flowerPlacements = [];
+    guard = 0;
+    while (flowerPlacements.length < flowerCount && guard < flowerCount * 8) {
+      guard++;
+      const x = tc.centerX + (rand() - 0.5) * 540;
+      const z = tc.centerZ + (rand() - 0.5) * 540;
+      if (this.openWorld.getClearanceFromCorridors(x, z) < 3.8) continue;
+      const y = this.openWorld.getTerrainHeight(x, z);
+      if (y > 24 || y < this.openWorld.water.waterLevel + 0.35) continue;
+      const s = 0.85 + rand() * 0.65;
+      flowerPlacements.push({ x, y: y - 0.03, z, rotY: rand() * Math.PI * 2, s, sy: s });
+    }
+
+    // 3. Load real GLTF tree, grass & flower assets asynchronously and instance cleanly!
+    const gltfLoader = new GLTFLoader();
+    TREE_FILES.forEach((file, idx) => {
+      this._loadCleanGltf(gltfLoader, file)
+        .then((gltf) => {
+          this._instanceGltfAsset(gltf, variantPlacements[idx], {
+            swayAmp: 0.24,
+            swayHeightScale: 0.2,
+            swayStart: 1.8,
+            castLeafShadow: true,
+          });
+        })
+        .catch((err) => console.warn(`Could not load ${file}:`, err));
     });
 
-    const crownGeo = createLeafCrownGeometry();
-    const leafTex = createLeafCardTexture(this.maxAniso);
-    const foliageMat = this.wind.applyFoliageSway(
-      new THREE.MeshStandardMaterial({
-        color: 0xffffff,
-        map: leafTex,
-        alphaTest: 0.28,
-        side: THREE.DoubleSide,
-        roughness: 0.78,
-        metalness: 0.0,
-      }),
-      0.34,
-      0.22,
-      2.2
-    );
+    this._loadCleanGltf(gltfLoader, 'Grass_Small.gltf')
+      .then((gltf) => {
+        this._instanceGltfAsset(gltf, grassPlacements, {
+          forceFoliage: true,
+          swayAmp: 0.14,
+          swayHeightScale: 2.0,
+          swayStart: 0.03,
+          castLeafShadow: false,
+        });
+      })
+      .catch((err) => console.warn('Could not load Grass_Small.gltf:', err));
 
-    const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, treeCount);
-    const crowns = new THREE.InstancedMesh(crownGeo, foliageMat, treeCount);
-    trunks.castShadow = !this.isMobile;
-    trunks.receiveShadow = true;
-    crowns.castShadow = true;
-    crowns.receiveShadow = true;
+    this._loadCleanGltf(gltfLoader, 'Flower_1_Clump.gltf')
+      .then((gltf) => {
+        this._instanceGltfAsset(gltf, flowerPlacements, {
+          forceFoliage: true,
+          swayAmp: 0.16,
+          swayHeightScale: 1.5,
+          swayStart: 0.05,
+          castLeafShadow: false,
+        });
+      })
+      .catch((err) => console.warn('Could not load Flower_1_Clump.gltf:', err));
 
-    // Rich natural Indian broadleaf green variation (neem / banyan / peepal tones)
-    const treePalette = [0x356b2b, 0x427c34, 0x2d5e27, 0x4d8739, 0x3b7230, 0x4a7f32];
-    const tmpCol = new THREE.Color();
     const mat4 = new THREE.Matrix4();
     const pos = new THREE.Vector3();
     const quat = new THREE.Quaternion();
     const scl = new THREE.Vector3();
-    const yAxis = new THREE.Vector3(0, 1, 0);
-
-    let placed = 0;
-    let guard = 0;
-    while (placed < treeCount && guard < treeCount * 14) {
-      guard++;
-      const x = tc.centerX + (rand() - 0.5) * 1020;
-      const z = tc.centerZ + (rand() - 0.5) * 1020;
-      if (this.openWorld.getClearanceFromCorridors(x, z) < 11.0) continue;
-      const y = this.openWorld.getTerrainHeight(x, z);
-      if (y > 46 || y < this.openWorld.water.waterLevel + 0.5) continue;
-
-      const s = 0.78 + rand() * 1.18;
-      pos.set(x, y - 0.22, z);
-      quat.setFromAxisAngle(yAxis, rand() * Math.PI * 2);
-      scl.set(s, s * (0.86 + rand() * 0.36), s);
-      mat4.compose(pos, quat, scl);
-
-      trunks.setMatrixAt(placed, mat4);
-      crowns.setMatrixAt(placed, mat4);
-
-      tmpCol.setHex(treePalette[placed % treePalette.length]);
-      tmpCol.offsetHSL((rand() - 0.5) * 0.025, (rand() - 0.5) * 0.06, (rand() - 0.5) * 0.06);
-      crowns.setColorAt(placed, tmpCol);
-      placed++;
-    }
-    trunks.count = crowns.count = placed;
-    [trunks, crowns].forEach((m) => {
-      m.instanceMatrix.needsUpdate = true;
-      if (m.instanceColor) m.instanceColor.needsUpdate = true;
-      this.worldGroup.add(m);
-    });
-
-    // 2. Wind-swaying Alpha-Cutout Crossed Leafy Shrubs (replaces dodecahedrons!)
-    const bushCount = this.isMobile ? Math.floor(sc.bushCount * 0.7) : sc.bushCount;
-    const bushGeo = createBushClusterGeometry();
-    const bushTex = createBushCardTexture(this.maxAniso);
-    const bushMat = this.wind.applyFoliageSway(
-      new THREE.MeshStandardMaterial({
-        color: 0xffffff,
-        map: bushTex,
-        alphaTest: 0.42,
-        side: THREE.DoubleSide,
-        roughness: 0.88,
-        metalness: 0.0,
-      }),
-      0.16,
-      0.75,
-      0.05
-    );
-    const bushes = new THREE.InstancedMesh(bushGeo, bushMat, bushCount);
-    bushes.receiveShadow = true;
-    let bPlaced = 0;
-    guard = 0;
-    while (bPlaced < bushCount && guard < bushCount * 10) {
-      guard++;
-      const x = tc.centerX + (rand() - 0.5) * 900;
-      const z = tc.centerZ + (rand() - 0.5) * 900;
-      if (this.openWorld.getClearanceFromCorridors(x, z) < 6.0) continue;
-      const y = this.openWorld.getTerrainHeight(x, z);
-      if (y > 32 || y < this.openWorld.water.waterLevel + 0.35) continue;
-      const s = 0.72 + rand() * 0.92;
-      pos.set(x, y - 0.08, z);
-      quat.setFromAxisAngle(yAxis, rand() * Math.PI * 2);
-      scl.set(s, s * (0.85 + rand() * 0.35), s);
-      mat4.compose(pos, quat, scl);
-      bushes.setMatrixAt(bPlaced, mat4);
-      bushes.setColorAt(
-        bPlaced,
-        tmpCol.setHex(treePalette[bPlaced % treePalette.length]).offsetHSL(0.015, -0.04, 0.05)
-      );
-      bPlaced++;
-    }
-    bushes.count = bPlaced;
-    bushes.instanceMatrix.needsUpdate = true;
-    if (bushes.instanceColor) bushes.instanceColor.needsUpdate = true;
-    this.worldGroup.add(bushes);
-
-    // 3. Wind-swaying Alpha-Cutout Meadow Grass Blade Tufts (replaces cones!)
-    const grassCount = this.isMobile ? Math.floor(sc.grassTuftCount * 0.62) : sc.grassTuftCount;
-    const tuftGeo = createGrassTuftGeometry();
-    const grassTex = createGrassTuftTexture(this.maxAniso);
-    const tuftMat = this.wind.applyFoliageSway(
-      new THREE.MeshStandardMaterial({
-        color: 0xffffff,
-        map: grassTex,
-        alphaTest: 0.38,
-        side: THREE.DoubleSide,
-        roughness: 0.92,
-        metalness: 0.0,
-      }),
-      0.22,
-      1.35,
-      0.05
-    );
-    const tufts = new THREE.InstancedMesh(tuftGeo, tuftMat, grassCount);
-    let gPlaced = 0;
-    guard = 0;
-    while (gPlaced < grassCount && guard < grassCount * 8) {
-      guard++;
-      const x = tc.centerX + (rand() - 0.5) * 620;
-      const z = tc.centerZ + (rand() - 0.5) * 620;
-      if (this.openWorld.getClearanceFromCorridors(x, z) < 3.5) continue;
-      const y = this.openWorld.getTerrainHeight(x, z);
-      if (y > 22 || y < this.openWorld.water.waterLevel + 0.3) continue;
-      const s = 0.72 + rand() * 0.92;
-      pos.set(x, y - 0.06, z);
-      quat.setFromAxisAngle(yAxis, rand() * Math.PI * 2);
-      scl.set(s, s * (0.72 + rand() * 0.78), s);
-      mat4.compose(pos, quat, scl);
-      tufts.setMatrixAt(gPlaced, mat4);
-      tufts.setColorAt(gPlaced, tmpCol.setHex(gPlaced % 2 === 0 ? 0x9bb35a : 0xc0bc6d));
-      gPlaced++;
-    }
-    tufts.count = gPlaced;
-    tufts.instanceMatrix.needsUpdate = true;
-    if (tufts.instanceColor) tufts.instanceColor.needsUpdate = true;
-    this.worldGroup.add(tufts);
 
     // 4. Stratified Weathered Granite Boulders (with Rock PBR albedo + normal map!)
     const rockCount = this.isMobile ? Math.floor(sc.rockCount * 0.65) : sc.rockCount;

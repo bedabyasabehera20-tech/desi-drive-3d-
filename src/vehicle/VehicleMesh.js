@@ -34,20 +34,20 @@ export class VehicleMesh {
     this.materials = {
       paint: new THREE.MeshPhysicalMaterial({
         color: 0xc82c1e,
-        metalness: 0.68,
-        roughness: 0.24,
-        clearcoat: 1.0,
-        clearcoatRoughness: 0.14,
-        envMapIntensity: 0.72,
+        metalness: 0.58,
+        roughness: 0.30,
+        clearcoat: 0.45,
+        clearcoatRoughness: 0.32,
+        envMapIntensity: 0.42,
       }),
       suvGlass: new THREE.MeshPhysicalMaterial({
         color: 0x0e1824,
-        metalness: 0.22,
-        roughness: 0.12,
-        clearcoat: 1.0,
-        clearcoatRoughness: 0.12,
-        reflectivity: 0.85,
-        envMapIntensity: 0.78,
+        metalness: 0.2,
+        roughness: 0.22,
+        clearcoat: 0.45,
+        clearcoatRoughness: 0.28,
+        reflectivity: 0.65,
+        envMapIntensity: 0.48,
       }),
       trim: new THREE.MeshStandardMaterial({ color: 0x16191f, metalness: 0.22, roughness: 0.64 }),
       interior: new THREE.MeshStandardMaterial({ color: 0x22262e, roughness: 0.85, metalness: 0.05 }),
@@ -471,7 +471,7 @@ export class VehicleMesh {
         const wheelCenterY = (fCtr.y + rCtr.y) * 0.5;
         pivot.position.set(
           bodyCenter.x * scale,
-          -0.20 - wheelCenterY * scale,
+          -0.27 - wheelCenterY * scale,
           targetMidZ - rotatedMidZ
         );
 
