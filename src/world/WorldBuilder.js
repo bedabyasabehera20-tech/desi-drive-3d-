@@ -1,16 +1,16 @@
 import * as THREE from 'three';
+import { RGBELoader } from 'three/examples/jsm/loaders/RGBELoader.js';
 import * as CANNON from 'cannon-es';
 import { WORLD_CONFIG, SURFACE_TYPES } from './worldConfig.js';
+
+const ASSETS_BASE = `${import.meta.env.BASE_URL}assets/`;
 import {
-  createAsphaltTextures,
   createSpeedBreakerTexture,
-  createTerrainNoiseTexture,
   createRockTextures,
   createBarkTextures,
   createLeafCardTexture,
   createBushCardTexture,
   createGrassTuftTexture,
-  createDirtRoadTexture,
   createGuardrailTexture,
   createGantrySignTexture,
   createBreakerWarningTexture,
@@ -29,9 +29,9 @@ import { WaterSystem } from './WaterSystem.js';
 import { NPCSystem } from './NPCSystem.js';
 
 /**
- * Phase 3+ Open-World Builder combining realistic PBR textures, alpha-cutout foliage cards,
- * atmospheric sky scattering + live sky PMREM reflections, beveled highway shoulders,
- * complete static building/prop colliders, GLSL lake water, NPCs, wind & lighting modes.
+ * Phase 3+ Open-World Builder combining realistic HDRI sky & reflections,
+ * real PBR Road/Grass/Dirt textures, beveled highway shoulders, complete static colliders,
+ * GLSL lake water, NPCs, wind & lighting modes.
  */
 export class WorldBuilder {
   constructor(scene, renderer, physicsWorld, roadSpline, openWorldData, windSystem, isMobile = false) {
@@ -42,7 +42,8 @@ export class WorldBuilder {
     this.openWorld = openWorldData;
     this.wind = windSystem;
     this.isMobile = isMobile;
-    this.maxAniso = Math.min(isMobile ? 8 : 16, renderer.capabilities.getMaxAnisotropy());
+    this.maxAniso = Math.max(1, renderer.capabilities.getMaxAnisotropy());
+    this.textureLoader = new THREE.TextureLoader();
 
     this.worldGroup = new THREE.Group();
     this.scene.add(this.worldGroup);
@@ -61,8 +62,11 @@ export class WorldBuilder {
     this.npcSystem = null;
     this.sharedArch = null;
     this.skyMat = null;
+    this.skyMesh = null;
     this.pmremGenerator = null;
     this._envRT = null;
+    this._hdriTex = null;
+    this._hdriEnvRT = null;
     this._rockTex = null;
   }
 
@@ -120,6 +124,24 @@ export class WorldBuilder {
 
     this.scene.fog = new THREE.Fog(0xdcb08e, 155, 820);
     this.scene.background = new THREE.Color(0xf2b57e);
+
+    // Load real Golden Bay HDRI panoramic sky & reflections via RGBELoader + PMREMGenerator
+    const rgbeLoader = new RGBELoader();
+    rgbeLoader.load(
+      `${ASSETS_BASE}golden_bay_1k.hdr`,
+      (hdrTex) => {
+        hdrTex.mapping = THREE.EquirectangularReflectionMapping;
+        this._hdriTex = hdrTex;
+        if (this._hdriEnvRT) this._hdriEnvRT.dispose();
+        this._hdriEnvRT = this.pmremGenerator.fromEquirectangular(hdrTex);
+        this.scene.environment = this._hdriEnvRT.texture;
+        this._applyHdriForMode(this.lightingMode);
+      },
+      undefined,
+      (err) => {
+        console.warn('Could not load golden_bay_1k.hdr, using procedural sky fallback:', err);
+      }
+    );
 
     this.hemiLight = new THREE.HemisphereLight(0x8ea9e6, 0x6e4e34, 0.78);
     this.scene.add(this.hemiLight);
@@ -264,11 +286,31 @@ export class WorldBuilder {
   _buildSkyDome() {
     const skyGeo = new THREE.SphereGeometry(990, 36, 20);
     this.skyMat = this._createAtmosphericSkyMaterial(false);
-    this.worldGroup.add(new THREE.Mesh(skyGeo, this.skyMat));
+    this.skyMesh = new THREE.Mesh(skyGeo, this.skyMat);
+    this.worldGroup.add(this.skyMesh);
+  }
+
+  _applyHdriForMode(mode) {
+    const preset = WORLD_CONFIG.lightingModes[mode] || WORLD_CONFIG.lightingModes.evening;
+    if (this._hdriEnvRT) {
+      this.scene.environment = this._hdriEnvRT.texture;
+    }
+    if (mode === 'evening' && this._hdriTex) {
+      this.scene.background = this._hdriTex;
+      this.scene.backgroundBlurriness = 0;
+      this.scene.backgroundIntensity = 0.70;
+      this.scene.environmentIntensity = 0.62;
+      if (this.skyMesh) this.skyMesh.visible = false;
+    } else {
+      this.scene.background = new THREE.Color(preset.horizonColor);
+      this.scene.backgroundIntensity = 1.0;
+      this.scene.environmentIntensity = mode === 'night' ? preset.envIntensity * 0.72 : 0.65;
+      if (this.skyMesh) this.skyMesh.visible = true;
+    }
   }
 
   _bakeEnvironmentFromSky(preset) {
-    if (!this.pmremGenerator) return;
+    if (!this.pmremGenerator || this._hdriEnvRT) return;
     const envScene = new THREE.Scene();
     const envGeo = new THREE.SphereGeometry(24, 24, 16);
     const envMat = this._createAtmosphericSkyMaterial(true);
@@ -303,7 +345,6 @@ export class WorldBuilder {
     this.scene.fog.color.setHex(preset.fogColor);
     this.scene.fog.near = preset.fogNear;
     this.scene.fog.far = preset.fogFar;
-    this.scene.background.setHex(preset.horizonColor);
 
     if (this.skyMat) {
       this.skyMat.uniforms.uHorizon.value.setHex(preset.horizonColor);
@@ -314,8 +355,14 @@ export class WorldBuilder {
       this.skyMat.uniforms.uStarAlpha.value = preset.starAlpha;
     }
 
-    // Regenerate PMREM reflection cube directly from the live atmospheric Sky shader!
-    this._bakeEnvironmentFromSky(preset);
+    // Use real Golden Bay HDRI reflections (and background in Golden mode), with fallback pre-load
+    if (this._hdriEnvRT) {
+      this._applyHdriForMode(mode);
+    } else {
+      this.scene.background = new THREE.Color(preset.horizonColor);
+      if (this.skyMesh) this.skyMesh.visible = true;
+      this._bakeEnvironmentFromSky(preset);
+    }
 
     for (const entry of this.emissiveEntries) {
       entry.mat.emissiveIntensity = preset.emissiveBoost * entry.nightScale;
@@ -410,18 +457,20 @@ export class WorldBuilder {
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
     geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+    geo.setAttribute('uv1', new THREE.BufferAttribute(uvs.slice(), 2));
     geo.setIndex(indices);
     geo.computeVertexNormals();
 
     const norms = geo.attributes.normal;
     const colors = new Float32Array(vertCount * 3);
-    const cSand = new THREE.Color(0xcab082);
-    const cShoulder = new THREE.Color(0xb69a6e);
-    const cMeadow = new THREE.Color(0x557338);
-    const cDryGrass = new THREE.Color(0x888d49);
-    const cScrub = new THREE.Color(0x73704d);
-    const cRock = new THREE.Color(0x64605b);
-    const cPeak = new THREE.Color(0xa6b2b8);
+    // Balanced lush tints so photographic grass_ground_diff_1k.jpg reads natural green-gold
+    const cSand = new THREE.Color(0xece0bc);
+    const cShoulder = new THREE.Color(0xcab992);
+    const cMeadow = new THREE.Color(0x98cc6e);
+    const cDryGrass = new THREE.Color(0xc2d184);
+    const cScrub = new THREE.Color(0x99aa78);
+    const cRock = new THREE.Color(0x8a8680);
+    const cPeak = new THREE.Color(0xdce2e8);
     const tmp = new THREE.Color();
 
     for (let i = 0; i < vertCount; i++) {
@@ -432,22 +481,22 @@ export class WorldBuilder {
       const slope = 1.0 - ny;
 
       const patch = 0.5 + 0.5 * this.openWorld.noise.fbm(wx * 0.014 + 2.3, wz * 0.014 - 5.1, 2);
-      tmp.copy(cMeadow).lerp(cDryGrass, patch * 0.58);
+      tmp.copy(cMeadow).lerp(cDryGrass, patch * 0.52);
 
       // Sandy shoreline beach transition around the lake!
       if (wy < this.openWorld.water.waterLevel + 0.85) {
         const sandT = 1.0 - THREE.MathUtils.smoothstep(wy, this.openWorld.water.waterLevel - 0.1, this.openWorld.water.waterLevel + 0.85);
-        tmp.lerp(cSand, sandT * 0.92);
+        tmp.lerp(cSand, sandT * 0.88);
       }
 
       const clearance = this.openWorld.getClearanceFromCorridors(wx, wz);
       if (clearance < 9.0 && wy >= this.openWorld.water.waterLevel + 0.4) {
         const dirtBlend = 1.0 - THREE.MathUtils.smoothstep(clearance, 1.0, 9.0);
-        tmp.lerp(cShoulder, dirtBlend * 0.72);
+        tmp.lerp(cShoulder, dirtBlend * 0.65);
       }
 
-      tmp.lerp(cScrub, THREE.MathUtils.smoothstep(slope, 0.05, 0.16) * 0.52);
-      tmp.lerp(cRock, THREE.MathUtils.smoothstep(slope, 0.12, 0.28) * 0.94);
+      tmp.lerp(cScrub, THREE.MathUtils.smoothstep(slope, 0.06, 0.18) * 0.48);
+      tmp.lerp(cRock, THREE.MathUtils.smoothstep(slope, 0.13, 0.30) * 0.92);
       tmp.lerp(cPeak, THREE.MathUtils.smoothstep(wy, 56, 125) * (0.45 + 0.35 * (1.0 - slope)));
 
       colors[i * 3] = tmp.r;
@@ -456,16 +505,28 @@ export class WorldBuilder {
     }
 
     geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-    const tTex = createTerrainNoiseTexture(this.maxAniso);
+
+    const grassDiff = this.textureLoader.load(`${ASSETS_BASE}grass_ground_diff_1k.jpg`);
+    grassDiff.colorSpace = THREE.SRGBColorSpace;
+    grassDiff.wrapS = THREE.RepeatWrapping;
+    grassDiff.wrapT = THREE.RepeatWrapping;
+    grassDiff.repeat.set(96, 96);
+    grassDiff.anisotropy = this.maxAniso;
+
+    const grassAo = this.textureLoader.load(`${ASSETS_BASE}grass_ground_ao_1k.jpg`);
+    grassAo.wrapS = THREE.RepeatWrapping;
+    grassAo.wrapT = THREE.RepeatWrapping;
+    grassAo.repeat.set(96, 96);
+    grassAo.anisotropy = this.maxAniso;
+
     this._rockTex = createRockTextures(this.maxAniso);
 
     const terrainMat = new THREE.MeshStandardMaterial({
       vertexColors: true,
-      map: tTex.map,
-      roughnessMap: tTex.roughnessMap,
-      normalMap: tTex.normalMap,
-      normalScale: new THREE.Vector2(0.45, 0.45),
-      roughness: 1.0,
+      map: grassDiff,
+      aoMap: grassAo,
+      aoMapIntensity: 0.85,
+      roughness: 0.94,
       metalness: 0.0,
     });
     const rockMap = this._rockTex.map;
@@ -514,7 +575,7 @@ export class WorldBuilder {
            }`
         );
     };
-    terrainMat.customProgramCacheKey = () => 'terrain_triplanar_rock_v2';
+    terrainMat.customProgramCacheKey = () => 'terrain_grass_pbr_rock_v3';
 
     const terrainMesh = new THREE.Mesh(geo, terrainMat);
     terrainMesh.receiveShadow = true;
@@ -524,7 +585,17 @@ export class WorldBuilder {
   _buildHighwayRibbonAndPhysics() {
     const segs = WORLD_CONFIG.roadSegments;
     const halfW = WORLD_CONFIG.roadWidth * 0.5;
-    const texSet = createAsphaltTextures(this.maxAniso);
+
+    const roadColor = this.textureLoader.load(`${ASSETS_BASE}Road007_1K-JPG_Color.jpg`);
+    roadColor.colorSpace = THREE.SRGBColorSpace;
+    roadColor.wrapS = THREE.RepeatWrapping;
+    roadColor.wrapT = THREE.RepeatWrapping;
+    roadColor.anisotropy = this.maxAniso;
+
+    const roadRough = this.textureLoader.load(`${ASSETS_BASE}Road007_1K-JPG_Roughness.jpg`);
+    roadRough.wrapS = THREE.RepeatWrapping;
+    roadRough.wrapT = THREE.RepeatWrapping;
+    roadRough.anisotropy = this.maxAniso;
 
     const verts = [];
     const uvs = [];
@@ -536,7 +607,7 @@ export class WorldBuilder {
       const f = this.spline.sample(u);
       const pL = f.position.clone().addScaledVector(f.left, halfW);
       const pR = f.position.clone().addScaledVector(f.right, halfW);
-      const vCoord = (u * totalLen) / 12.0;
+      const vCoord = (u * totalLen) / 14.0;
 
       // Wide beveled outer visual skirt blending seamlessly down into dirt shoulder
       const skirtL = pL.clone().addScaledVector(f.left, 2.5);
@@ -562,10 +633,8 @@ export class WorldBuilder {
     roadGeo.computeVertexNormals();
 
     const roadMat = new THREE.MeshStandardMaterial({
-      map: texSet.map,
-      roughnessMap: texSet.roughnessMap,
-      normalMap: texSet.normalMap,
-      normalScale: new THREE.Vector2(0.52, 0.52),
+      map: roadColor,
+      roughnessMap: roadRough,
       roughness: 1.0,
       metalness: 0.0,
       polygonOffset: true,
@@ -742,10 +811,42 @@ export class WorldBuilder {
   }
 
   _buildDirtTrails() {
+    const dirtDiff = this.textureLoader.load(`${ASSETS_BASE}raked_dirt_diff_1k.jpg`);
+    dirtDiff.colorSpace = THREE.SRGBColorSpace;
+    dirtDiff.wrapS = THREE.RepeatWrapping;
+    dirtDiff.wrapT = THREE.RepeatWrapping;
+    dirtDiff.anisotropy = this.maxAniso;
+
+    const dirtArm = this.textureLoader.load(`${ASSETS_BASE}raked_dirt_arm_1k.jpg`);
+    dirtArm.wrapS = THREE.RepeatWrapping;
+    dirtArm.wrapT = THREE.RepeatWrapping;
+    dirtArm.anisotropy = this.maxAniso;
+
+    // Lightweight feathered horizontal alpha gradient so dirt trail borders melt into grass
+    const aCanvas = document.createElement('canvas');
+    aCanvas.width = 64;
+    aCanvas.height = 4;
+    const actx = aCanvas.getContext('2d');
+    const ag = actx.createLinearGradient(0, 0, 64, 0);
+    ag.addColorStop(0.0, '#000000');
+    ag.addColorStop(0.16, '#ffffff');
+    ag.addColorStop(0.84, '#ffffff');
+    ag.addColorStop(1.0, '#000000');
+    actx.fillStyle = ag;
+    actx.fillRect(0, 0, 64, 4);
+    const dirtAlpha = new THREE.CanvasTexture(aCanvas);
+    dirtAlpha.wrapS = THREE.ClampToEdgeWrapping;
+    dirtAlpha.wrapT = THREE.RepeatWrapping;
+
     const dirtMat = new THREE.MeshStandardMaterial({
-      map: createDirtRoadTexture(this.maxAniso),
+      map: dirtDiff,
+      aoMap: dirtArm,
+      aoMapIntensity: 0.78,
+      roughnessMap: dirtArm,
+      roughness: 1.0,
+      metalness: 0.0,
+      alphaMap: dirtAlpha,
       transparent: true,
-      roughness: 0.98,
       depthWrite: false,
       polygonOffset: true,
       polygonOffsetFactor: -2,
@@ -776,6 +877,7 @@ export class WorldBuilder {
       const geo = new THREE.BufferGeometry();
       geo.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3));
       geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+      geo.setAttribute('uv1', new THREE.Float32BufferAttribute(uvs.slice(), 2));
       geo.setIndex(indices);
       geo.computeVertexNormals();
       const mesh = new THREE.Mesh(geo, dirtMat);

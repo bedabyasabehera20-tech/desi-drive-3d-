@@ -211,8 +211,8 @@ export class VehiclePhysics {
 
   /**
    * FIX / Recovery button:
-   *  - Lifts car +1.5m upward, resets quaternion completely flat/upright, zeroes all velocities.
-   *  - If stuck, flipped, or trapped off-road / on a road shoulder edge, nudges cleanly onto nearest road center!
+   *  - Lifts car +1.8m upward, resets quaternion completely flat/upright, zeroes all linear/angular velocity.
+   *  - If flipped, stuck, or off-road at low speed / edge-trapped, nudges cleanly onto nearest highway road center!
    */
   flipUpright(forceNearestRoad = false) {
     const body = this.chassisBody;
@@ -226,15 +226,15 @@ export class VehiclePhysics {
     const isTrapped =
       forceNearestRoad ||
       this.isFlipped ||
-      this.stuckTimer > 0.3 ||
-      (totalSpeedMs < 1.8 && nearEdgeOrOffRoad);
+      this.stuckTimer > 0.25 ||
+      (totalSpeedMs < 3.0 && nearEdgeOrOffRoad);
 
     const q = new CANNON.Quaternion();
     if (isTrapped && nearest) {
       const f = nearest.sample;
       const yaw = Math.atan2(f.forward.x, f.forward.z);
       q.setFromAxisAngle(new CANNON.Vec3(0, 1, 0), yaw);
-      this.setTransform({ x: f.position.x, y: f.position.y + 1.5, z: f.position.z }, q);
+      this.setTransform({ x: f.position.x, y: f.position.y + 1.8, z: f.position.z }, q);
       return;
     }
 
@@ -244,7 +244,7 @@ export class VehiclePhysics {
       ? this.openWorld.getDrivableHeight(body.position.x, body.position.z)
       : body.position.y;
     const baseY = Math.max(body.position.y, groundY);
-    const targetY = Math.min(groundY + 2.8, baseY + 1.5);
+    const targetY = Math.min(groundY + 3.2, baseY + 1.8);
     this.setTransform({ x: body.position.x, y: targetY, z: body.position.z }, q);
   }
 

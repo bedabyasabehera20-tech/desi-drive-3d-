@@ -142,6 +142,7 @@ export class GameEngine {
       getDrawCalls: () => this.renderer.info.render.calls,
       getTriangles: () => this.renderer.info.render.triangles,
       getNPCCount: () => (this.world.npcSystem ? this.world.npcSystem.npcs.length : 0),
+      isSUVLoaded: () => !!this.vehicle.mesh.suvLoaded,
     };
 
     this.drivingStarted = false;

@@ -1,14 +1,14 @@
 import * as THREE from 'three';
+import { FBXLoader } from 'three/examples/jsm/loaders/FBXLoader.js';
 import { DEFAULT_PHYSICS_CONFIG } from '../physics/physicsConfig.js';
 
+const ASSETS_BASE = `${import.meta.env.BASE_URL}assets/`;
+
 /**
- * High-detail procedural 3D sporty fastback sedan ("Desi GT") featuring:
- *  - Metallic clearcoated PBR body + chrome 5-spoke machined alloy rims
- *  - Semi-transparent reflective physical glass windows revealing detailed cabin interior
- *  - Detailed interior: dashboard binnacle, seats w/ headrests, rotating 3-spoke steering wheel
- *  - Seated 3D Driver character (head, hair, sunglasses, torso, arms gripping wheel turning on steer!)
- *  - Reactive LED headlights + soft glow beams (Golden Evening / Night), brake bar, CHMSL, glow sprites & reverse LEDs
- *  - Grounded contact shadow + pooled rear tire skid marks (particles handled by ParticleSystem!)
+ * Vehicle visual controller powered by public/assets/SUV.fbx (with instant procedural fallback):
+ *  - Auto-scales, centers, and orients SUV.fbx cleanly onto the cannon-es RaycastVehicle chassis
+ *  - Glossy metallic clearcoat paint + reflective dark tinted glass reflecting Golden Bay HDRI
+ *  - Keeps physics-synced 4 steering/spinning wheels, headlights, brake lights, reverse lights & skid marks
  */
 export class VehicleMesh {
   constructor(scene, config = DEFAULT_PHYSICS_CONFIG) {
@@ -22,19 +22,36 @@ export class VehicleMesh {
     this.bodyGroup.position.y = config.chassis.visualYOffset;
     this.root.add(this.bodyGroup);
 
+    // Procedural fallback stays visible only until SUV.fbx finishes loading
+    this.proceduralGroup = new THREE.Group();
+    this.bodyGroup.add(this.proceduralGroup);
+
+    this.suvGroup = new THREE.Group();
+    this.suvGroup.visible = false;
+    this.bodyGroup.add(this.suvGroup);
+    this.suvLoaded = false;
+
     this.materials = {
       paint: new THREE.MeshPhysicalMaterial({
-        color: 0xd13c20,
-        metalness: 0.76,
-        roughness: 0.20,
+        color: 0xc82c1e,
+        metalness: 0.68,
+        roughness: 0.24,
         clearcoat: 1.0,
-        clearcoatRoughness: 0.05,
-        envMapIntensity: 1.15,
+        clearcoatRoughness: 0.14,
+        envMapIntensity: 0.72,
       }),
-      trim: new THREE.MeshStandardMaterial({ color: 0x16191f, metalness: 0.30, roughness: 0.62 }),
+      suvGlass: new THREE.MeshPhysicalMaterial({
+        color: 0x0e1824,
+        metalness: 0.22,
+        roughness: 0.12,
+        clearcoat: 1.0,
+        clearcoatRoughness: 0.12,
+        reflectivity: 0.85,
+        envMapIntensity: 0.78,
+      }),
+      trim: new THREE.MeshStandardMaterial({ color: 0x16191f, metalness: 0.22, roughness: 0.64 }),
       interior: new THREE.MeshStandardMaterial({ color: 0x22262e, roughness: 0.85, metalness: 0.05 }),
       glossBlack: new THREE.MeshPhysicalMaterial({ color: 0x141820, metalness: 0.42, roughness: 0.36, clearcoat: 0.38, envMapIntensity: 1.05 }),
-      // Semi-transparent reflective tinted glass -> reveals driver & interior AND reflects live sky!
       glass: new THREE.MeshPhysicalMaterial({
         color: 0x1a2c3e,
         metalness: 0.10,
@@ -47,7 +64,7 @@ export class VehicleMesh {
         envMapIntensity: 1.15,
         side: THREE.FrontSide,
       }),
-      alloy: new THREE.MeshStandardMaterial({ color: 0xe2e6ec, metalness: 0.96, roughness: 0.14 }), // chrome rims
+      alloy: new THREE.MeshStandardMaterial({ color: 0xdce1e8, metalness: 0.92, roughness: 0.18 }),
       tire: new THREE.MeshStandardMaterial({ color: 0x181a1e, metalness: 0.04, roughness: 0.9 }),
       caliper: new THREE.MeshStandardMaterial({ color: 0xe63b22, metalness: 0.5, roughness: 0.3 }),
       headlight: new THREE.MeshStandardMaterial({ color: 0xfff8e8, emissive: 0xffecc0, emissiveIntensity: 0.8, roughness: 0.08 }),
@@ -58,6 +75,8 @@ export class VehicleMesh {
     };
 
     this.headlightBeams = [];
+    this.brakeGlowSprites = [];
+    this.reverseLedMeshes = [];
     this.driverGroup = null;
     this.driverHead = null;
     this.steeringPivot = null;
@@ -66,6 +85,7 @@ export class VehicleMesh {
     this._buildInteriorAndDriver();
     this._buildCabinGlass();
     this._buildDetails();
+    this._buildSharedLightingEffects();
     this._buildContactShadow();
 
     this.wheels = [];
@@ -76,9 +96,10 @@ export class VehicleMesh {
     }
 
     this._initSkidPool();
+    this._loadSUVModel();
 
-    this.hoodAnchorLocal = new THREE.Vector3(0, 0.84, 1.05);
-    this.chaseAnchorLocal = new THREE.Vector3(0, 3.0, -7.2);
+    this.hoodAnchorLocal = new THREE.Vector3(0, 1.02, 0.98);
+    this.chaseAnchorLocal = new THREE.Vector3(0, 3.18, -7.5);
   }
 
   _buildBody() {
@@ -106,17 +127,17 @@ export class VehicleMesh {
     const hullMesh = new THREE.Mesh(hullGeo, this.materials.paint);
     hullMesh.castShadow = true;
     hullMesh.receiveShadow = true;
-    this.bodyGroup.add(hullMesh);
+    this.proceduralGroup.add(hullMesh);
 
     const hoodDome = new THREE.Mesh(new THREE.BoxGeometry(1.16, 0.05, 1.02), this.materials.paint);
     hoodDome.position.set(0, 0.34, 1.48);
     hoodDome.rotation.x = 0.08;
-    this.bodyGroup.add(hoodDome);
+    this.proceduralGroup.add(hoodDome);
 
     const skirt = new THREE.Mesh(new THREE.BoxGeometry(1.88, 0.10, 4.30), this.materials.trim);
     skirt.position.set(0, -0.21, 0.0);
     skirt.castShadow = true;
-    this.bodyGroup.add(skirt);
+    this.proceduralGroup.add(skirt);
 
     const wellGeo = new THREE.CylinderGeometry(0.38, 0.38, 0.25, 16, 1, false, 0, Math.PI);
     wellGeo.rotateZ(Math.PI / 2);
@@ -126,42 +147,38 @@ export class VehicleMesh {
     ]) {
       const well = new THREE.Mesh(wellGeo, this.materials.trim);
       well.position.set(x, y, z);
-      this.bodyGroup.add(well);
+      this.proceduralGroup.add(well);
     }
   }
 
   _buildInteriorAndDriver() {
-    // Dark cabin floor pan & dashboard + center console
     const dash = new THREE.Mesh(new THREE.BoxGeometry(1.42, 0.28, 0.42), this.materials.interior);
     dash.position.set(0, 0.40, 0.52);
-    this.bodyGroup.add(dash);
+    this.proceduralGroup.add(dash);
 
     const consoleBox = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.22, 1.05), this.materials.interior);
     consoleBox.position.set(0, 0.26, -0.05);
-    this.bodyGroup.add(consoleBox);
+    this.proceduralGroup.add(consoleBox);
 
-    // Subtle glowing digital instrument screen on dash
     const clusterGlow = new THREE.Mesh(
       new THREE.PlaneGeometry(0.32, 0.10),
       new THREE.MeshBasicMaterial({ color: 0x58e2ff })
     );
-    clusterGlow.position.set(-0.36, 0.48, 0.30); // Right-hand drive India! (-X = right!)
+    clusterGlow.position.set(-0.36, 0.48, 0.30);
     clusterGlow.rotation.y = Math.PI;
-    this.bodyGroup.add(clusterGlow);
+    this.proceduralGroup.add(clusterGlow);
 
-    // Front bucket seats + rear bench
     const seatMat = new THREE.MeshStandardMaterial({ color: 0x2c3038, roughness: 0.9 });
     for (const sx of [-0.36, 0.36]) {
       const back = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.46, 0.12), seatMat);
       back.position.set(sx, 0.45, -0.34);
       back.rotation.x = -0.18;
-      this.bodyGroup.add(back);
+      this.proceduralGroup.add(back);
       const hr = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.14, 0.10), seatMat);
       hr.position.set(sx, 0.72, -0.40);
-      this.bodyGroup.add(hr);
+      this.proceduralGroup.add(hr);
     }
 
-    // Rotating 3-spoke steering wheel (Indian Right-Hand Drive at X = -0.36!)
     this.steeringPivot = new THREE.Group();
     this.steeringPivot.position.set(-0.36, 0.52, 0.24);
     this.steeringPivot.rotation.x = -0.32;
@@ -169,16 +186,14 @@ export class VehicleMesh {
     this.steeringPivot.add(rim);
     const spoke = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.03, 0.02), this.materials.alloy);
     this.steeringPivot.add(spoke);
-    // Attach subtle gripping hand spheres to wheel so driver arms visibly steer!
     const handMat = new THREE.MeshStandardMaterial({ color: 0xb67e58, roughness: 0.75 });
     for (const side of [-1, 1]) {
       const hand = new THREE.Mesh(new THREE.SphereGeometry(0.038, 6, 6), handMat);
       hand.position.set(side * 0.135, 0.02, 0);
       this.steeringPivot.add(hand);
     }
-    this.bodyGroup.add(this.steeringPivot);
+    this.proceduralGroup.add(this.steeringPivot);
 
-    // Seated 3D Driver Character (torso, jacket, shoulders, neck, head, hair, sunglasses, arms)
     this.driverGroup = new THREE.Group();
     this.driverGroup.position.set(-0.36, 0.22, -0.18);
     const jacketMat = new THREE.MeshStandardMaterial({ color: 0x204b7a, roughness: 0.78 });
@@ -189,7 +204,6 @@ export class VehicleMesh {
     torso.position.set(0, 0.22, 0);
     this.driverGroup.add(torso);
 
-    // Left & right arms reaching forward to wheel
     for (const side of [-1, 1]) {
       const arm = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.048, 0.38, 6), jacketMat);
       arm.position.set(side * 0.15, 0.28, 0.20);
@@ -210,7 +224,7 @@ export class VehicleMesh {
     this.driverHead.add(glasses);
     this.driverGroup.add(this.driverHead);
 
-    this.bodyGroup.add(this.driverGroup);
+    this.proceduralGroup.add(this.driverGroup);
   }
 
   _buildCabinGlass() {
@@ -232,30 +246,30 @@ export class VehicleMesh {
     glassGeo.rotateY(-Math.PI / 2);
 
     const glassMesh = new THREE.Mesh(glassGeo, this.materials.glass);
-    this.bodyGroup.add(glassMesh);
+    this.proceduralGroup.add(glassMesh);
 
     const roof = new THREE.Mesh(new THREE.BoxGeometry(1.48, 0.055, 1.28), this.materials.glossBlack);
     roof.position.set(0, 0.88, -0.37);
     roof.castShadow = true;
     roof.receiveShadow = true;
-    this.bodyGroup.add(roof);
+    this.proceduralGroup.add(roof);
 
     for (const side of [-1, 1]) {
       const cPillar = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.56, 0.16), this.materials.paint);
       cPillar.position.set(side * 0.72, 0.62, -1.28);
       cPillar.rotation.x = 0.88;
-      this.bodyGroup.add(cPillar);
+      this.proceduralGroup.add(cPillar);
 
       const bPillar = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.46, 0.10), this.materials.glossBlack);
       bPillar.position.set(side * 0.77, 0.60, -0.22);
-      this.bodyGroup.add(bPillar);
+      this.proceduralGroup.add(bPillar);
     }
 
     const finGeo = new THREE.ConeGeometry(0.048, 0.15, 4);
     finGeo.scale(0.45, 1.0, 1.6);
     const fin = new THREE.Mesh(finGeo, this.materials.glossBlack);
     fin.position.set(0, 0.96, -0.82);
-    this.bodyGroup.add(fin);
+    this.proceduralGroup.add(fin);
   }
 
   _buildDetails() {
@@ -263,22 +277,70 @@ export class VehicleMesh {
     spoiler.position.set(0, 0.44, -2.08);
     spoiler.rotation.x = -0.18;
     spoiler.castShadow = true;
-    this.bodyGroup.add(spoiler);
+    this.proceduralGroup.add(spoiler);
 
     for (const side of [-1, 1]) {
       const mirror = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.095, 0.16), this.materials.glossBlack);
       mirror.position.set(side * 0.94, 0.42, 0.56);
       mirror.castShadow = true;
-      this.bodyGroup.add(mirror);
+      this.proceduralGroup.add(mirror);
     }
 
     const grille = new THREE.Mesh(new THREE.BoxGeometry(1.26, 0.22, 0.08), this.materials.trim);
     grille.position.set(0, -0.02, 2.18);
-    this.bodyGroup.add(grille);
+    this.proceduralGroup.add(grille);
 
-    // Realistic feathered ground-projected headlight pool on asphalt (zero floating cone ovals!)
+    for (const side of [-1, 1]) {
+      const hl = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.10, 0.08), this.materials.headlight);
+      hl.position.set(side * 0.66, 0.17, 2.15);
+      hl.rotation.y = side * -0.14;
+      this.proceduralGroup.add(hl);
+
+      const drl = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.028, 0.09), this.materials.drl);
+      drl.position.set(side * 0.66, 0.23, 2.15);
+      drl.rotation.y = side * -0.14;
+      this.proceduralGroup.add(drl);
+    }
+
+    const tailHousing = new THREE.Mesh(new THREE.BoxGeometry(1.74, 0.12, 0.07), this.materials.glossBlack);
+    tailHousing.position.set(0, 0.24, -2.18);
+    this.proceduralGroup.add(tailHousing);
+
+    const tailBar = new THREE.Mesh(new THREE.BoxGeometry(1.66, 0.068, 0.08), this.materials.taillight);
+    tailBar.position.set(0, 0.24, -2.19);
+    this.proceduralGroup.add(tailBar);
+
+    const thirdBrake = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.032, 0.06), this.materials.taillight);
+    thirdBrake.position.set(0, 0.44, -2.16);
+    this.proceduralGroup.add(thirdBrake);
+
+    const diffuser = new THREE.Mesh(new THREE.BoxGeometry(1.56, 0.15, 0.12), this.materials.trim);
+    diffuser.position.set(0, -0.15, -2.16);
+    this.proceduralGroup.add(diffuser);
+
+    const pipeGeo = new THREE.CylinderGeometry(0.052, 0.052, 0.16, 12);
+    pipeGeo.rotateX(Math.PI / 2);
+    for (const side of [-0.52, 0.52]) {
+      const pipe = new THREE.Mesh(pipeGeo, this.materials.alloy);
+      pipe.position.set(side, -0.15, -2.23);
+      this.proceduralGroup.add(pipe);
+    }
+
+    const plateGeo = new THREE.PlaneGeometry(0.54, 0.13);
+    const frontPlate = new THREE.Mesh(plateGeo, this.materials.plate);
+    frontPlate.position.set(0, -0.02, 2.235);
+    this.proceduralGroup.add(frontPlate);
+    const rearPlate = new THREE.Mesh(plateGeo, this.materials.plate);
+    rearPlate.position.set(0, 0.05, -2.225);
+    rearPlate.rotation.y = Math.PI;
+    this.proceduralGroup.add(rearPlate);
+  }
+
+  _buildSharedLightingEffects() {
+    // Feathered ground-projected headlight pool on asphalt (shared by sedan fallback & SUV!)
     const poolCanvas = document.createElement('canvas');
-    poolCanvas.width = 256; poolCanvas.height = 256;
+    poolCanvas.width = 256;
+    poolCanvas.height = 256;
     const pctx = poolCanvas.getContext('2d');
     const pg = pctx.createRadialGradient(128, 224, 12, 128, 128, 126);
     pg.addColorStop(0.0, 'rgba(255, 240, 200, 0.85)');
@@ -287,7 +349,7 @@ export class VehicleMesh {
     pctx.fillStyle = pg;
     pctx.fillRect(0, 0, 256, 256);
 
-    const beamMat = new THREE.MeshBasicMaterial({
+    this.headlightBeamMat = new THREE.MeshBasicMaterial({
       map: new THREE.CanvasTexture(poolCanvas),
       transparent: true,
       opacity: 0.0,
@@ -296,39 +358,14 @@ export class VehicleMesh {
       polygonOffset: true,
       polygonOffsetFactor: -3,
     });
-    this.headlightBeamMat = beamMat;
-    const poolMesh = new THREE.Mesh(new THREE.PlaneGeometry(5.6, 13.5), beamMat);
+    const poolMesh = new THREE.Mesh(new THREE.PlaneGeometry(5.6, 13.5), this.headlightBeamMat);
     poolMesh.rotation.x = -Math.PI / 2;
     poolMesh.position.set(0, -0.34, 8.6);
     this.bodyGroup.add(poolMesh);
 
-    for (const side of [-1, 1]) {
-      const hl = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.10, 0.08), this.materials.headlight);
-      hl.position.set(side * 0.66, 0.17, 2.15);
-      hl.rotation.y = side * -0.14;
-      this.bodyGroup.add(hl);
-
-      const drl = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.028, 0.09), this.materials.drl);
-      drl.position.set(side * 0.66, 0.23, 2.15);
-      drl.rotation.y = side * -0.14;
-      this.bodyGroup.add(drl);
-    }
-
-    // Rear tail bar + CHMSL third brake lamp + soft red brake glow sprites
-    const tailHousing = new THREE.Mesh(new THREE.BoxGeometry(1.74, 0.12, 0.07), this.materials.glossBlack);
-    tailHousing.position.set(0, 0.24, -2.18);
-    this.bodyGroup.add(tailHousing);
-
-    const tailBar = new THREE.Mesh(new THREE.BoxGeometry(1.66, 0.068, 0.08), this.materials.taillight);
-    tailBar.position.set(0, 0.24, -2.19);
-    this.bodyGroup.add(tailBar);
-
-    const thirdBrake = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.032, 0.06), this.materials.taillight);
-    thirdBrake.position.set(0, 0.44, -2.16);
-    this.bodyGroup.add(thirdBrake);
-
     const glowCanvas = document.createElement('canvas');
-    glowCanvas.width = 64; glowCanvas.height = 64;
+    glowCanvas.width = 64;
+    glowCanvas.height = 64;
     const gctx = glowCanvas.getContext('2d');
     const gg = gctx.createRadialGradient(32, 32, 2, 32, 32, 30);
     gg.addColorStop(0, 'rgba(255, 38, 28, 0.90)');
@@ -348,34 +385,126 @@ export class VehicleMesh {
       sprite.position.set(side, 0.24, -2.28);
       sprite.scale.set(0.95, 0.55, 1);
       this.bodyGroup.add(sprite);
+      this.brakeGlowSprites.push(sprite);
     }
 
     for (const side of [-1, 1]) {
-      const rev = new THREE.Mesh(new THREE.BoxGeometry(0.20, 0.048, 0.085), this.materials.reverseLight);
+      const rev = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.055, 0.085), this.materials.reverseLight);
       rev.position.set(side * 0.56, 0.16, -2.19);
       this.bodyGroup.add(rev);
+      this.reverseLedMeshes.push(rev);
     }
+  }
 
-    const diffuser = new THREE.Mesh(new THREE.BoxGeometry(1.56, 0.15, 0.12), this.materials.trim);
-    diffuser.position.set(0, -0.15, -2.16);
-    this.bodyGroup.add(diffuser);
+  _loadSUVModel() {
+    const loader = new FBXLoader();
+    loader.load(
+      `${ASSETS_BASE}SUV.fbx`,
+      (fbx) => {
+        fbx.updateMatrixWorld(true);
 
-    const pipeGeo = new THREE.CylinderGeometry(0.052, 0.052, 0.16, 12);
-    pipeGeo.rotateX(Math.PI / 2);
-    for (const side of [-0.52, 0.52]) {
-      const pipe = new THREE.Mesh(pipeGeo, this.materials.alloy);
-      pipe.position.set(side, -0.15, -2.23);
-      this.bodyGroup.add(pipe);
-    }
+        // Measure embedded FBX wheel centers to auto-scale & align arches cleanly onto RaycastVehicle!
+        const frontCenters = [];
+        const rearCenters = [];
+        const wheelNodes = [];
+        fbx.traverse((child) => {
+          if (!child.isMesh) return;
+          if (/wheel/i.test(child.name)) {
+            const b = new THREE.Box3().setFromObject(child);
+            const c = b.getCenter(new THREE.Vector3());
+            if (/front/i.test(child.name)) frontCenters.push(c);
+            else rearCenters.push(c);
+            wheelNodes.push(child);
+          }
+        });
 
-    const plateGeo = new THREE.PlaneGeometry(0.54, 0.13);
-    const frontPlate = new THREE.Mesh(plateGeo, this.materials.plate);
-    frontPlate.position.set(0, -0.02, 2.235);
-    this.bodyGroup.add(frontPlate);
-    const rearPlate = new THREE.Mesh(plateGeo, this.materials.plate);
-    rearPlate.position.set(0, 0.05, -2.225);
-    rearPlate.rotation.y = Math.PI;
-    this.bodyGroup.add(rearPlate);
+        const avgCenter = (arr, fallback) => {
+          if (!arr.length) return fallback;
+          const out = new THREE.Vector3();
+          for (const v of arr) out.add(v);
+          return out.divideScalar(arr.length);
+        };
+
+        const bodyBox = new THREE.Box3().setFromObject(fbx);
+        const bodyCenter = bodyBox.getCenter(new THREE.Vector3());
+        const fCtr = avgCenter(frontCenters, new THREE.Vector3(0, 30.9, -131.7));
+        const rCtr = avgCenter(rearCenters, new THREE.Vector3(0, 30.9, 125.1));
+
+        // Hide static baked wheels so physics-synced spinning/steering wheels drive the SUV cleanly
+        for (const wn of wheelNodes) wn.visible = false;
+
+        // Upgrade body paint to glossy metallic clearcoat + wire reflective glass & reactive lights
+        fbx.traverse((child) => {
+          if (!child.isMesh || /wheel/i.test(child.name)) return;
+          child.castShadow = true;
+          child.receiveShadow = true;
+          const mapMat = (m) => {
+            const n = (m?.name || '').toLowerCase();
+            if (n.includes('window') || n.includes('glass')) return this.materials.suvGlass;
+            if (n.includes('headlight')) return this.materials.headlight;
+            if (n.includes('taillight') || n.includes('brake')) return this.materials.taillight;
+            if (n.includes('black')) return this.materials.trim;
+            if (n.includes('grey') || n.includes('gray') || n.includes('chrome')) return this.materials.alloy;
+            return this.materials.paint; // "White" body panels -> glossy metallic clearcoat!
+          };
+          child.material = Array.isArray(child.material)
+            ? child.material.map(mapMat)
+            : mapMat(child.material);
+        });
+
+        // Wrap fbx in a pivot so its internal Z-up -> Y-up rotation.x (-PI/2) is preserved intact!
+        const pivot = new THREE.Group();
+        pivot.add(fbx);
+
+        // Auto-scale so FBX wheelbase matches RaycastVehicle wheelbase (frontZ - rearZ)
+        const targetWheelbase = this.config.wheels.frontZ - this.config.wheels.rearZ;
+        const fbxWheelbase = Math.max(1.0, Math.abs(fCtr.z - rCtr.z));
+        const scale = targetWheelbase / fbxWheelbase;
+
+        // Orient SUV front (-Z in FBX) to game forward (+Z) via pivot around world Y
+        pivot.scale.setScalar(scale);
+        pivot.rotation.y = Math.PI;
+
+        // After pivot rotates Y by 180°, world-space FBX (x, y, z) maps to (-x, y, -z)
+        const targetMidZ = (this.config.wheels.frontZ + this.config.wheels.rearZ) * 0.5;
+        const rotatedMidZ = -((fCtr.z + rCtr.z) * 0.5) * scale;
+        const wheelCenterY = (fCtr.y + rCtr.y) * 0.5;
+        pivot.position.set(
+          bodyCenter.x * scale,
+          -0.20 - wheelCenterY * scale,
+          targetMidZ - rotatedMidZ
+        );
+
+        this.suvGroup.add(pivot);
+        this.suvGroup.updateMatrixWorld(true);
+
+        // Compute visible SUV body bounds (skip hidden wheel nodes) for taillight/reverse alignment
+        const localBox = new THREE.Box3();
+        fbx.traverse((child) => {
+          if (child.isMesh && child.visible) localBox.expandByObject(child);
+        });
+        const rearZ = localBox.min.z;
+        const halfWidth = (localBox.max.x - localBox.min.x) * 0.5;
+        const bodyH = localBox.max.y - localBox.min.y;
+        const lightY = localBox.min.y + bodyH * 0.44;
+        const lx = Math.min(0.76, halfWidth * 0.72);
+        this.brakeGlowSprites.forEach((sp, i) => {
+          sp.position.set((i === 0 ? -1 : 1) * lx, lightY + 0.04, rearZ - 0.05);
+          sp.scale.set(1.05, 0.58, 1);
+        });
+        this.reverseLedMeshes.forEach((m, i) => {
+          m.position.set((i === 0 ? -1 : 1) * (lx - 0.14), lightY - 0.10, rearZ + 0.02);
+        });
+
+        this.proceduralGroup.visible = false;
+        this.suvGroup.visible = true;
+        this.suvLoaded = true;
+      },
+      undefined,
+      (err) => {
+        console.warn('Could not load SUV.fbx, keeping procedural fallback car:', err);
+      }
+    );
   }
 
   _buildWheel(radius, width) {
